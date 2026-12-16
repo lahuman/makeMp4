@@ -35,6 +35,14 @@ jobs:
           $version = $Matches[1]
           choco install ffmpeg --version=$version --yes --no-progress --allow-downgrade
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Terminate the decoder itself during preview teardown, not a shim
+          # that can leave its child holding the input file open on Windows.
+          $toolsDir = Join-Path $env:ChocolateyInstall 'lib\ffmpeg\tools'
+          $codec = @(Get-ChildItem -LiteralPath $toolsDir -Filter ffmpeg.exe -File -Recurse)
+          if ($codec.Count -ne 1) { throw "Expected one installed FFmpeg binary" }
+          $bin = $codec[0].DirectoryName
+          if (!(Test-Path -LiteralPath (Join-Path $bin 'ffprobe.exe'))) { throw "Missing FFprobe" }
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Compare codec identities with release
         shell: pwsh
         run: |
@@ -44,7 +52,7 @@ jobs:
             $key = "bin/$tool.exe"
             $actual = (& $path -version)[0]
             $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
-            Write-Output "$actual SHA256=$hash"
+            Write-Output "$path $actual SHA256=$hash"
             $expectedVersion = ($tools.versions.$key -split ' ')[2].Split('-')[0]
             if (($actual -split ' ')[2].Split('-')[0] -ne $expectedVersion) {
               throw "$tool version differs from release"
