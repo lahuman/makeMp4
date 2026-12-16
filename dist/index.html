@@ -123,7 +123,7 @@
       </a>
       <nav class="nav-links" aria-label="주요 메뉴">
         <a href="#agent">AI Agent</a><a href="#features">기능</a><a href="#video">영상 편집</a><a href="#how">사용 방법</a>
-        <a class="button primary" href="https://drive.google.com/file/d/1VAWCiBnAR5Hjulw-_L_hw4uZd0I9aDqF/view?usp=sharing" target="_blank" rel="noopener noreferrer">다운로드 ↗</a>
+        <a class="button primary" href="https://github.com/lahuman/makeMp4/releases/latest/download/Seonyuldam-Agent-Windows.zip">다운로드 ↓</a>
       </nav>
     </div>
   </header>
@@ -133,12 +133,12 @@
       <h1>사진과 영상에<br><span class="accent">음악과 문구를 더하세요.</span></h1>
       <p class="lead">사진과 영상을 놓고 음악과 문구를 넣어 MP4로 저장하세요. 16:9 가로형과 9:16 세로형 화면을 선택할 수 있습니다. 영상은 필요한 구간을 잘라 반복하고, 원래 소리도 음악과 함께 조절하세요.</p>
       <div class="hero-actions">
-        <a class="button primary" href="https://drive.google.com/file/d/1VAWCiBnAR5Hjulw-_L_hw4uZd0I9aDqF/view?usp=sharing" target="_blank" rel="noopener noreferrer">기존 Windows 버전 받기 ↗</a>
+        <a class="button primary" href="https://github.com/lahuman/makeMp4/releases/latest/download/Seonyuldam-Agent-Windows.zip">Windows ZIP 받기 ↓</a>
         <a class="button secondary" href="#agent">AI로 영상 만들기 ↓</a>
         <a class="button secondary" href="#how">사용 방법 보기 ↓</a>
       </div>
       <p class="hero-note">Windows에서 실행 · 편집과 저장은 내 PC에서</p>
-      <p class="release-note"><strong>2026.12.16 · AI Agent 지원</strong> 사진 폴더와 음악을 지정하면 MP4와 편집용 프로젝트가 함께 만들어집니다. Agent 기능은 아래 GitHub 소스에서 사용할 수 있습니다.</p>
+      <p class="release-note"><strong>2026.12.16 · AI Agent 지원</strong> 사진 폴더와 음악을 지정하면 MP4와 편집용 프로젝트가 함께 만들어집니다. Windows ZIP에 편집기와 Agent 도구가 함께 들어 있습니다.</p>
       <div class="music-card" aria-labelledby="music-title">
         <div>
           <span class="music-label">선율담 배경 음악</span>
@@ -166,12 +166,12 @@
       </div>
       <div class="agent-example">
         <strong>PowerShell에서 직접 만들기</strong>
-        <p>GitHub 소스의 실행 환경을 준비한 뒤 프로젝트 루트에 photos 폴더와 song.mp3를 넣으세요.</p>
-        <code>python agent_cli.py create --media photos --audio song.mp3 --preset cinematic --title "여름 여행" -o trip.mp4</code>
+        <p>ZIP을 모두 푼 뒤 syd.exe가 있는 폴더에 photos 폴더와 song.mp3를 넣으세요. 그 위치에서 PowerShell을 열고 아래 명령을 실행하세요.</p>
+        <code>.\syd.exe create --media photos --audio song.mp3 --preset cinematic --title "여름 여행" -o trip.mp4</code>
         <p>완성 영상은 <strong>trip.mp4</strong>에, 다시 편집할 내용은 <strong>trip.json</strong>에 저장됩니다. 세로 영상은 cinematic을 shorts로 바꾸세요.</p>
       </div>
       <div class="hero-actions">
-        <a class="button primary" href="https://github.com/lahuman/makeMp4#readme">소스와 실행 방법 ↗</a>
+        <a class="button primary" href="https://github.com/lahuman/makeMp4/releases/latest/download/Seonyuldam-Agent-Windows.zip">Windows Agent ZIP 받기 ↓</a>
         <a class="button secondary" href="https://github.com/lahuman/makeMp4/blob/main/skills/seonyuldam/SKILL.md">Agent 스킬 ↗</a>
         <a class="button secondary" href="https://github.com/lahuman/makeMp4/blob/main/skills/seonyuldam/references/usage.md">명령어와 MCP 연결 ↗</a>
       </div>
@@ -250,7 +250,10 @@
       </div>
     </div></section>
 
-    <section id="download"><div class="wrap"><div class="cta"><h2>Windows용 선율담 받기</h2><p>Windows 배포 파일은 Google Drive에서 받을 수 있습니다. 압축 파일은 모두 푼 뒤 폴더 안의 실행 파일을 여세요.</p><p>실행 파일만 옮기면 작동하지 않을 수 있습니다. 다른 곳으로 옮길 때는 함께 받은 폴더 전체를 옮기세요.</p><p class="small">실행 파일 이름은 Seonyuldam.exe입니다. 기존 Google Drive 배포본에는 syd.exe가 없을 수 있습니다. AI Agent는 <a href="#agent"><u>GitHub 소스 실행 방법</u></a>을 확인하세요.</p><a class="button primary" href="https://drive.google.com/file/d/1VAWCiBnAR5Hjulw-_L_hw4uZd0I9aDqF/view?usp=sharing" target="_blank" rel="noopener noreferrer">다운로드 페이지 열기 ↗</a></div></div></section>
+    <section id="download"><div class="wrap"><div class="cta"><h2>Windows용 선율담 받기</h2><p>GitHub Releases에서 최신 ZIP을 받아 폴더 전체를 풀어 주세요. Python을 따로 설치할 필요가 없습니다.</p>
+      <p>직접 편집하려면 <strong>Seonyuldam.exe</strong>를 여세요. 자동 제작에는 <strong>syd.exe</strong>를 사용하세요. 다른 곳으로 옮길 때도 폴더 전체를 함께 옮겨 주세요.</p>
+      <p class="small"><a href="https://github.com/lahuman/makeMp4/releases/latest"><u>릴리스 정보 및 SHA-256 확인 ↗</u></a></p>
+      <a class="button primary" href="https://github.com/lahuman/makeMp4/releases/latest/download/Seonyuldam-Agent-Windows.zip">Windows ZIP 다운로드 ↓</a></div></div></section>
   </main>
   <footer><div class="wrap"><span>선율담</span><span>Windows용 · 가로·세로 MP4 영상 · 설명 갱신 2026.12.16</span></div></footer>
 </body>
