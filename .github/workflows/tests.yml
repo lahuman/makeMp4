@@ -2,9 +2,9 @@ name: Windows regression tests
 
 on:
   push:
-    paths: ['**.py', 'requirements*.txt', '.github/workflows/tests.yml']
+    paths: ['**.py', 'requirements*.txt', '*.spec', 'build_windows.bat', 'ffmpeg-toolchain.json', '.github/workflows/tests.yml']
   pull_request:
-    paths: ['**.py', 'requirements*.txt', '.github/workflows/tests.yml']
+    paths: ['**.py', 'requirements*.txt', '*.spec', 'build_windows.bat', 'ffmpeg-toolchain.json', '.github/workflows/tests.yml']
   workflow_dispatch:
 
 permissions:
@@ -25,8 +25,34 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-release.txt
       - run: python -m pip install -r requirements-release.txt
-      - name: Install test codec tools
-        run: choco install ffmpeg --yes --no-progress
+      - name: Install matching codec version
+        shell: pwsh
+        run: |
+          $tools = Get-Content ffmpeg-toolchain.json -Raw | ConvertFrom-Json
+          if ($tools.versions.'bin/ffmpeg.exe' -notmatch '^ffmpeg version (\d+\.\d+(?:\.\d+)?)') {
+            throw "Cannot determine the pinned FFmpeg version"
+          }
+          $version = $Matches[1]
+          choco install ffmpeg --version=$version --yes --no-progress --allow-downgrade
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Compare codec identities with release
+        shell: pwsh
+        run: |
+          $tools = Get-Content ffmpeg-toolchain.json -Raw | ConvertFrom-Json
+          foreach ($tool in 'ffmpeg','ffprobe') {
+            $path = (Get-Command "$tool.exe").Source
+            $key = "bin/$tool.exe"
+            $actual = (& $path -version)[0]
+            $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+            Write-Output "$actual SHA256=$hash"
+            $expectedVersion = ($tools.versions.$key -split ' ')[2].Split('-')[0]
+            if (($actual -split ' ')[2].Split('-')[0] -ne $expectedVersion) {
+              throw "$tool version differs from release"
+            }
+            if ($hash -ne $tools.sha256.$key) {
+              Write-Warning "$tool executable or package shim differs from the release hash"
+            }
+          }
       - name: Record environment
         run: |
           python --version
@@ -34,3 +60,6 @@ jobs:
           ffmpeg -version
       - name: Run logic, Tk and real codec regressions
         run: python -B -X utf8 -m unittest discover -s tests -v
+      - name: Benchmark project switches and recovery
+        if: github.event_name == 'workflow_dispatch'
+        run: python -B -X utf8 tests/benchmark_session.py

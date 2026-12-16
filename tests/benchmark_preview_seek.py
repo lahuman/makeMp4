@@ -5,6 +5,7 @@ before this change. Pauses are signalled, not slept through; timing measures
 frame retrieval and process cleanup, excluding time spent waiting for the user.
 """
 import hashlib
+import argparse
 import json
 from pathlib import Path
 import statistics
@@ -19,6 +20,9 @@ import video_media
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--report", type=Path)
+    args = parser.parse_args()
     root = Path(__file__).resolve().parents[1] / "build" / "preview-seek"
     root.mkdir(parents=True, exist_ok=True)
     source = root / "benchmark-90s-960x540.mp4"
@@ -47,6 +51,7 @@ def main():
             decoder._open = counted
             digest = hashlib.sha256()
             peak_cache = 0
+            frame_ms = []
             begin = time.perf_counter()
             try:
                 for number in sequence:
@@ -54,14 +59,18 @@ def main():
                         if baseline: decoder.close()
                         else: decoder.suspend()
                     else:
-                        digest.update(decoder.get(number).tobytes())
+                        started = time.perf_counter()
+                        frame = decoder.get(number)
+                        frame_ms.append(1000 * (time.perf_counter() - started))
+                        digest.update(frame.tobytes())
                         peak_cache = max(peak_cache, decoder.cache_bytes)
             finally: decoder.close()
             elapsed = time.perf_counter() - begin
             if expected is None: expected = digest.hexdigest()
             assert digest.hexdigest() == expected, "Frame mismatch between baseline and optimized"
             run = dict(mode="baseline" if baseline else "cached", repeat=repeat+1,
-                       seconds=elapsed, process_starts=starts[0], cache_bytes_peak=peak_cache)
+                       seconds=elapsed, p95_ms=statistics.quantiles(frame_ms, n=100, method="inclusive")[94],
+                       process_starts=starts[0], cache_bytes_peak=peak_cache)
             runs.append(run)
             print(json.dumps(run), flush=True)
     medians = {mode: statistics.median(r["seconds"] for r in runs if r["mode"] == mode)
@@ -70,7 +79,7 @@ def main():
                   runs=runs, medians=medians, matching_frame_sha256=expected,
                   reduction_percent=(1-medians["cached"]/medians["baseline"])*100,
                   scope="Decoder-only mixed scrubbing; excludes compositor, Tk drawing, and actual idle waits")
-    (root / "benchmark.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    (args.report or root / "benchmark.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     print(json.dumps(result), flush=True)
 
 

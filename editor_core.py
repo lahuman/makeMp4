@@ -206,6 +206,9 @@ def timeline_audio(project):
 
 
 def duration_samples(project):
+    if project.get("settings", {}).get("still_timeline") is True:
+        if not project["audio_clips"] and not project.get("videos"):
+            return max((c["end"] for c in project["images"]), default=0) * (RATE // FPS)
     return max([0] + [audio_end(c) for c in project["audio_clips"]]
                + [video_end(c) * (RATE // FPS) for c in project.get("videos", [])])
 
@@ -340,9 +343,10 @@ def save_project(project, path):
         temp.unlink(missing_ok=True)
 
 
-def load_project(path):
+def load_project(path, *, data=None):
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        if data is None:
+            data = json.loads(Path(path).read_text(encoding="utf-8"))
         validate_shape(data)
         data = paths_in(data, path)
         project_size(data)

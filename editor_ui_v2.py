@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 from PIL import Image, ImageOps, ImageTk
 
+import disk_cache
 import editor_core as core
 import video_media
 from editor_ui import EditorApp as BaseEditor, UI_COLORS, clock
@@ -25,6 +26,7 @@ import media_runtime as runtime
 
 class EditorApp(ProjectSessionMixin, BaseEditor):
     def __init__(self, root):
+        self.cache_owner = object()
         self.audio_cache = {}
         self.video_cache = {}
         self.video_cancel = threading.Event()
@@ -495,8 +497,7 @@ class EditorApp(ProjectSessionMixin, BaseEditor):
                 entry._property_value = value
 
     def _dispose_pcm(self):
-        if self.play_thread and self.play_thread.is_alive():
-            self.play_stop.set(); self.play_thread.join(timeout=2)
+        self.play_stop.set()
         self.audio_cache.clear()
 
     def choose_video(self):
@@ -527,7 +528,7 @@ class EditorApp(ProjectSessionMixin, BaseEditor):
         self.video_pending[asset["id"]] = token
         self.video_progress[asset["id"]] = (0, "영상 정보 확인")
         cancel = threading.Event()
-        self.media_job_cancels[asset["id"]] = cancel
+        self.media_job_cancels[("video", asset["id"])] = cancel
         ident, path = asset["id"], asset["path"]
         self._update_video_import_display()
         def worker():
@@ -540,13 +541,22 @@ class EditorApp(ProjectSessionMixin, BaseEditor):
             except Exception as e:
                 runtime.log_failure("video_import", e)
                 self.events.put(("video_error", ident, token, str(e)))
-        self.media_executor.submit(worker)
+        self.media_executor.submit(disk_cache.run_import, self.cache_owner, worker)
 
     def _recheck_videos(self):
         for asset in self.project.get("video_assets", []):
             if asset["id"] in self.video_cache:
-                self._video_metadata(asset, self.video_cache[asset["id"]])
+                self._apply_video_metadata(asset, self.video_cache[asset["id"]])
             else: self._prepare_video(asset)
+
+    def _apply_video_metadata(self, asset, prepared):
+        if any(c["asset"] == asset["id"] and c["source_out_frame"] > prepared["frames"]
+               for c in self.project["videos"]):
+            self.video_cache.pop(asset["id"], None)
+            self.status.set("영상이 사용 구간보다 짧습니다. 기존 편집 구간을 유지했습니다. 원본을 다시 연결하세요.")
+            return False
+        self._video_metadata(asset, prepared)
+        return True
 
     @staticmethod
     def _video_metadata(asset, prepared):
@@ -557,7 +567,7 @@ class EditorApp(ProjectSessionMixin, BaseEditor):
         asset["decode_origin"] = copy.deepcopy(prepared.get("decode_origin"))
 
     def _video_job_finished(self, ident):
-        self.media_job_cancels.pop(ident, None)
+        self.media_job_cancels.pop(("video", ident), None)
         self.video_pending.pop(ident, None)
         self.video_progress.pop(ident, None)
         if self.video_pending:
@@ -621,14 +631,21 @@ class EditorApp(ProjectSessionMixin, BaseEditor):
         self.audio_cancel.set()
         for cancel in self.media_job_cancels.values(): cancel.set()
         self.media_job_cancels.clear()
-        self.media_executor.shutdown(wait=True, cancel_futures=True)
-        self.media_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="media-import")
+        # The single import queue reaches this barrier after all cancelled jobs.
+        owner = self.cache_owner
+        readers = (self.preview_thread, self.play_thread)
+        def retire():
+            if any(reader and reader.is_alive() for reader in readers):
+                self.events.put(("retire_cache", owner, readers))
+            else:
+                disk_cache.release_project(owner)
+        self.media_executor.submit(retire)
+        self.cache_owner = object()
         self.audio_pending.clear(); self.audio_generation_by_id.clear()
         self.layer_cache = core.LayerCache(16*1024*1024)
         self.video_generation_by_id.clear()
         self.video_pending.clear()
         self.video_progress.clear()
-        if self.preview_thread: self.preview_thread.join(timeout=3)
         self.video_cache.clear()
         self.preview_thread = None
         self.preview_requests = queue.Queue(maxsize=1)
@@ -696,10 +713,11 @@ class EditorApp(ProjectSessionMixin, BaseEditor):
             known.add(str(Path(path).resolve()).casefold())
         if not added: return
         self._change(); self.project["audio_assets"].extend(added)
-        for asset in added: self._analyze_asset(asset)
+        for asset in added:
+            self._analyze_asset(asset, auto_place=asset is self.project["audio_assets"][0])
         self._refresh()
 
-    def _analyze_asset(self, asset):
+    def _analyze_asset(self, asset, *, auto_place=False):
         if asset["id"] in self.audio_pending: return
         try: ffmpeg, ffprobe = self.tool("ffmpeg"), self.tool("ffprobe")
         except core.EditorError as e: messagebox.showerror("음원 오류", str(e)); return
@@ -709,7 +727,7 @@ class EditorApp(ProjectSessionMixin, BaseEditor):
         self.audio_generation_by_id[asset["id"]] = token
         self.audio_pending[asset["id"]] = token
         cancel = threading.Event()
-        self.media_job_cancels[asset["id"]] = cancel
+        self.media_job_cancels[("audio", asset["id"])] = cancel
         self.cancel_button.configure(state="normal")
         self.progressbar.configure(mode="indeterminate"); self.progressbar.start(12)
         self._show_job_controls(running=True)
@@ -721,16 +739,29 @@ class EditorApp(ProjectSessionMixin, BaseEditor):
                     raise core.EditorError("음악 분석을 취소했습니다.")
                 duration = core.probe_audio(asset["path"], ffprobe, cancel)
                 pcm, bins, samples = core.analyze_audio_asset(asset["path"], ffmpeg, cancel, duration=duration)
-                self.events.put(("audio_ready_v2", asset["id"], token, pcm, bins, samples))
+                self.events.put(("audio_ready_v2", asset["id"], token, pcm, bins, samples, auto_place))
             except Exception as e:
                 runtime.log_failure("audio_import", e)
                 self.events.put(("audio_cancel_v2" if cancel.is_set() else "audio_error_v2",
                                  asset["id"], token, str(e)))
-        self.media_executor.submit(worker)
+        self.media_executor.submit(disk_cache.run_import, self.cache_owner, worker)
+
+    def _audio_metadata(self, asset, samples):
+        ident = asset["id"]
+        if any(c["asset"] == ident and c["source_out"] > samples for c in self.project["audio_clips"]):
+            self.audio_cache.pop(ident, None)
+            self.status.set("음원이 사용 구간보다 짧습니다. 기존 편집 구간을 유지했습니다. 원본을 다시 연결하세요.")
+            return False
+        asset["samples"] = samples
+        return True
 
     def _recheck_audio(self):
         for asset in self.project["audio_assets"]:
-            if asset["id"] not in self.audio_cache:
+            cached = self.audio_cache.get(asset["id"])
+            if cached and cached.get("path", asset["path"]) == asset["path"]:
+                self._audio_metadata(asset, cached["samples"])
+            else:
+                self.audio_cache.pop(asset["id"], None)
                 self._analyze_asset(asset)
 
     def add_assets(self):
@@ -782,7 +813,7 @@ class EditorApp(ProjectSessionMixin, BaseEditor):
             self._stop_audio()
             self._change()
             self.project[asset_key].remove(asset)
-            cancel = self.media_job_cancels.pop(asset["id"], None)
+            cancel = self.media_job_cancels.pop((kind, asset["id"]), None)
             if cancel: cancel.set()
             clips = self.project[clip_key]
             removed = sum(c["asset"] == asset["id"] for c in clips)
@@ -1071,13 +1102,13 @@ class EditorApp(ProjectSessionMixin, BaseEditor):
         self._commit_text_draft()
         if not self.undo or not self._editable(): return
         self.redo.append(copy.deepcopy(self.project)); self.project = self.undo.pop()
-        self.dirty = True; self.selection = None; self.revision += 1; self._recheck_videos(); self._refresh(); self._recheck_audio()
+        self.dirty = True; self.selection = None; self.revision += 1; self._recheck_videos(); self._recheck_audio(); self._refresh()
 
     def redo_action(self):
         self._commit_text_draft()
         if not self.redo or not self._editable(): return
         self.undo.append(copy.deepcopy(self.project)); self.project = self.redo.pop()
-        self.dirty = True; self.selection = None; self.revision += 1; self._recheck_videos(); self._refresh(); self._recheck_audio()
+        self.dirty = True; self.selection = None; self.revision += 1; self._recheck_videos(); self._recheck_audio(); self._refresh()
 
 
 
@@ -1881,10 +1912,10 @@ class EditorApp(ProjectSessionMixin, BaseEditor):
         def worker():
             try:
                 import sounddevice as sd
-                self.play_frames=0
                 meter_at = 0
                 with core.AudioMixer(clips, paths) as mixer, \
                         sd.RawOutputStream(samplerate=core.RATE,channels=2,dtype="float32",blocksize=2048) as stream:
+                    if cancel.is_set(): return
                     self.play_latency=stream.latency
                     cursor=start_sample
                     while cursor<final and not cancel.is_set():
@@ -1894,10 +1925,11 @@ class EditorApp(ProjectSessionMixin, BaseEditor):
                             self.events.put(("audio_meter", cancel, core.pcm_peak_db(raw)))
                             meter_at = time.monotonic() + .1
                         stream.write(raw)
+                        if cancel.is_set(): return
                         cursor+=count; self.play_frames+=count
-                if not cancel.is_set(): self.events.put(("play_end",))
+                if not cancel.is_set(): self.events.put(("play_end", cancel))
             except Exception as e:
-                if not cancel.is_set(): self.events.put(("play_error","오디오 재생 실패: 장치를 확인하세요.\n"+str(e)))
+                if not cancel.is_set(): self.events.put(("play_error","오디오 재생 실패: 장치를 확인하세요.\n"+str(e), cancel))
         self.play_thread=threading.Thread(target=worker,daemon=True); self.play_thread.start()
 
     def _tick(self):
@@ -1913,7 +1945,7 @@ class EditorApp(ProjectSessionMixin, BaseEditor):
     def start_export(self):
         if self._activate_export_dialog(): return
         self._commit_text_draft()
-        if self.video_pending or self.audio_pending:
+        if self.video_pending or self.audio_pending or ("relink", None) in self.media_job_cancels:
             messagebox.showwarning("내보내기", "영상·음원 준비가 끝날 때까지 기다리세요."); return
         if any(c["asset"] not in self.audio_cache for c in self.project["audio_clips"]):
             messagebox.showwarning("내보내기", "음원 분석이 끝날 때까지 기다리세요."); return
@@ -1961,122 +1993,153 @@ class EditorApp(ProjectSessionMixin, BaseEditor):
                 self.events.put(("export_error",str(e)))
         self.export_thread=threading.Thread(target=worker,daemon=True); self.export_thread.start()
 
+    def _retire_cache(self, owner, readers):
+        if any(reader and reader.is_alive() for reader in readers):
+            self.root.after(500, self._retire_cache, owner, readers)
+        else:
+            self.media_executor.submit(disk_cache.release_project, owner)
+
     def _poll(self):
-        try:
-            while True:
-                event=self.events.get_nowait(); kind=event[0]
-                if kind=="video_preview":
-                    _,key,picture=event
-                    if key[-1] != self.revision: continue
-                    self.video_preview_key=key; self.video_preview_picture=picture
-                    self.scene_cache_key=None; self.render_preview()
-                elif kind=="video_preview_error":
-                    if event[1] == self.preview_requested:
-                        self.status.set(event[2].splitlines()[0]); self._stop_audio()
-                elif kind=="video_ready":
-                    _,ident,token,prepared=event
-                    if self.video_generation_by_id.get(ident)!=token: continue
-                    self._video_job_finished(ident)
-                    asset=next((a for a in self.project["video_assets"] if a["id"]==ident),None)
-                    if not asset: continue
-                    self.video_cache[ident]=prepared
-                    self._video_metadata(asset, prepared)
-                    invalid = False
-                    for clip in self.project["videos"]:
-                        if clip["asset"] == ident and not core.valid_video(self.project,clip):
-                            invalid = True
-                    self.revision+=1
-                    if invalid:
-                        self.status.set("다시 연결한 영상이 사용 구간보다 짧습니다. 원본 구간을 수정하세요.")
-                    elif not self.video_pending:
-                        self.progress.set(100)
-                        self.status.set("영상 가져오기 100% 완료. 타임라인에 배치하세요.")
-                    self._refresh()
-                elif kind=="video_progress":
-                    _,ident,token,percent,stage=event
-                    if self.video_pending.get(ident)!=token: continue
-                    self.video_progress[ident]=(percent,stage)
-                    self._update_video_import_display()
-                elif kind=="video_error":
-                    _,ident,token,error=event
-                    if self.video_generation_by_id.get(ident)!=token: continue
-                    self._video_job_finished(ident)
-                    self.video_progress[ident]=(None, "가져오기 취소됨" if self.video_cancel.is_set() else "가져오기 실패")
-                    self._update_video_import_display()
-                    if not self.video_pending: self.status.set(error.splitlines()[0])
-                    if not self.video_cancel.is_set(): messagebox.showerror("영상 오류",error)
-                elif kind=="audio_ready_v2":
-                    _,ident,token,pcm,bins,samples=event
-                    if self.audio_generation_by_id.get(ident)!=token: continue
-                    self.media_job_cancels.pop(ident,None)
-                    self.audio_pending.pop(ident,None)
-                    asset=next((a for a in self.project["audio_assets"] if a["id"]==ident),None)
-                    if not asset: continue
-                    asset["samples"]=samples
-                    for clip in self.project["audio_clips"]:
-                        if clip["asset"]==ident:
-                            clip["source_out"]=min(clip["source_out"],samples)
-                    self.audio_cache[ident]={"pcm":pcm,"bins":bins,"samples":samples}
-                    self.progressbar.stop(); self.cancel_button.configure(state="disabled")
-                    self._show_job_controls(); self.status.set("음원 분석 완료. 타임라인에 배치하세요.")
-                    self._refresh()
-                    if not self.project["audio_clips"] and self.project["audio_assets"][0]["id"]==ident:
-                        self.place_audio(ident,0)
-                    self._update_audio_import_display()
-                elif kind=="audio_error_v2":
-                    _,ident,token,error=event
-                    if self.audio_generation_by_id.get(ident)==token:
-                        self.media_job_cancels.pop(ident,None)
-                        self.audio_pending.pop(ident,None)
-                        self.progressbar.stop(); self._show_job_controls()
-                        self.status.set(error.splitlines()[0]); messagebox.showerror("음원 오류",error)
-                        self._update_audio_import_display()
-                elif kind=="audio_cancel_v2":
-                    if self.audio_generation_by_id.get(event[1])!=event[2]: continue
-                    self.media_job_cancels.pop(event[1],None)
-                    self.audio_pending.pop(event[1],None)
-                    self.progressbar.stop(); self._show_job_controls(); self.status.set("음원 분석을 취소했습니다.")
-                    self._update_audio_import_display()
-                elif kind=="play_error":
-                    self._stop_audio(); self.status.set(event[1].splitlines()[0]); messagebox.showerror("재생 오류",event[1])
-                elif kind=="audio_meter":
-                    if self.playing and event[1] is self.play_stop and not event[1].is_set():
-                        peak = event[2]
-                        self.audio_meter_var.set((f"피크 {peak:.1f} dBFS" if math.isfinite(peak) else "피크 -∞ dBFS")
-                                                 + (" · 주의" if peak >= -.1 else ""))
-                elif kind=="play_end":
-                    self._stop_audio(); self.position=self.duration; self._refresh(False)
-                elif kind=="progress":
-                    self.progress.set(event[1]); self.status.set(f"MP4 내보내는 중… {event[1]}%")
-                    if self.export_dialog and self.export_dialog.winfo_exists():
-                        self.export_status_label.configure(text=f"MP4 만드는 중… {event[1]}%")
-                elif kind=="encoder_status":
-                    self.export_encoder_status = event[1]; self.status.set(event[1])
-                    if self.export_dialog and self.export_dialog.winfo_exists():
-                        self.export_status_label.configure(text=event[1])
-                elif kind=="audio_status":
-                    self.export_audio_status = event[1]; self.status.set(event[1])
-                    if self.export_dialog and self.export_dialog.winfo_exists():
-                        self.export_status_label.configure(text=event[1])
-                elif kind=="export_done":
-                    self.exporting=False; self.last_output=event[1]; self.progress.set(100)
-                    self.render_preview()
-                    self.cancel_button.configure(state="disabled")
-                    self.open_file.configure(state="normal"); self.open_folder.configure(state="normal")
-                    self._show_job_controls(complete=True); self.status.set("완료: "+str(event[1]))
-                    if self.export_dialog and self.export_dialog.winfo_exists():
-                        self._show_export_result(event[1])
-                elif kind=="export_error":
-                    self.exporting=False; self.cancel_button.configure(state="disabled")
-                    self.render_preview()
-                    self._show_job_controls(); self.status.set(event[1].splitlines()[0])
-                    if self.export_dialog and self.export_dialog.winfo_exists():
-                        self.export_status_label.configure(text=event[1].splitlines()[0])
-                        self.export_start_button.configure(state="normal")
-                        self.export_cancel_button.configure(text="닫기")
-                    elif "취소" not in event[1]: messagebox.showerror("변환 오류",event[1])
-        except queue.Empty: pass
-        self.root.after(33,self._poll)
+        while True:
+            try: event = self.events.get_nowait()
+            except queue.Empty: break
+            kind = event[0]
+            if kind == "retire_cache":
+                self._retire_cache(event[1], event[2])
+            elif kind.startswith("video_preview"):
+                self._handle_preview_event(event)
+            elif kind.startswith("video_"):
+                self._handle_video_event(event)
+            elif kind in ("play_end", "play_error", "audio_meter"):
+                self._handle_playback_event(event)
+            elif kind in ("audio_ready_v2", "audio_error_v2", "audio_cancel_v2"):
+                self._handle_audio_event(event)
+            else:
+                self._handle_export_event(event)
+        self.root.after(33, self._poll)
+
+    def _handle_preview_event(self, event):
+        kind = event[0]
+        if kind=="video_preview":
+            _,key,picture=event
+            if key[-1] != self.revision: return
+            self.video_preview_key=key; self.video_preview_picture=picture
+            self.scene_cache_key=None; self.render_preview()
+        elif kind=="video_preview_error":
+            if event[1] == self.preview_requested:
+                self.status.set(event[2].splitlines()[0]); self._stop_audio()
+
+    def _handle_video_event(self, event):
+        kind = event[0]
+        if kind=="video_ready":
+            _,ident,token,prepared=event
+            if self.video_generation_by_id.get(ident)!=token: return
+            self._video_job_finished(ident)
+            asset=next((a for a in self.project["video_assets"] if a["id"]==ident),None)
+            if not asset: return
+            if not self._apply_video_metadata(asset, prepared): return
+            self.video_cache[ident]=prepared
+            self.revision+=1
+            if not self.video_pending:
+                self.progress.set(100)
+                self.status.set("영상 가져오기 100% 완료. 타임라인에 배치하세요.")
+            self._refresh()
+        elif kind=="video_progress":
+            _,ident,token,percent,stage=event
+            if self.video_pending.get(ident)!=token: return
+            self.video_progress[ident]=(percent,stage)
+            self._update_video_import_display()
+        elif kind=="video_error":
+            _,ident,token,error=event
+            if self.video_generation_by_id.get(ident)!=token: return
+            self._video_job_finished(ident)
+            self.video_progress[ident]=(None, "가져오기 취소됨" if self.video_cancel.is_set() else "가져오기 실패")
+            self._update_video_import_display()
+            if not self.video_pending: self.status.set(error.splitlines()[0])
+            if not self.video_cancel.is_set(): messagebox.showerror("영상 오류",error)
+
+    def _handle_audio_event(self, event):
+        kind = event[0]
+        if kind=="audio_ready_v2":
+            if self.audio_generation_by_id.get(event[1]) != event[2]: return
+            _, ident, token, pcm, bins, samples, auto_place = event
+            self.media_job_cancels.pop(("audio", ident),None)
+            self.audio_pending.pop(ident,None)
+            asset=next((a for a in self.project["audio_assets"] if a["id"]==ident),None)
+            if not asset: return
+            if not self._audio_metadata(asset, samples):
+                self.progressbar.stop()
+                self.cancel_button.configure(state="disabled")
+                self._show_job_controls()
+                self._update_audio_import_display()
+                return
+            self.audio_cache[ident]={"pcm":pcm,"bins":bins,"samples":samples,"path":asset["path"]}
+            self.progressbar.stop(); self.cancel_button.configure(state="disabled")
+            self._show_job_controls(); self.status.set("음원 분석 완료. 타임라인에 배치하세요.")
+            self._refresh()
+            if auto_place and not self.project["audio_clips"] and self.project["audio_assets"][0]["id"]==ident:
+                self.place_audio(ident,0)
+            self._update_audio_import_display()
+        elif kind=="audio_error_v2":
+            _,ident,token,error=event
+            if self.audio_generation_by_id.get(ident)==token:
+                self.media_job_cancels.pop(("audio", ident),None)
+                self.audio_pending.pop(ident,None)
+                self.progressbar.stop(); self._show_job_controls()
+                self.status.set(error.splitlines()[0]); messagebox.showerror("음원 오류",error)
+                self._update_audio_import_display()
+        elif kind=="audio_cancel_v2":
+            if self.audio_generation_by_id.get(event[1])!=event[2]: return
+            self.media_job_cancels.pop(("audio", event[1]),None)
+            self.audio_pending.pop(event[1],None)
+            self.progressbar.stop(); self._show_job_controls(); self.status.set("음원 분석을 취소했습니다.")
+            self._update_audio_import_display()
+
+    def _handle_playback_event(self, event):
+        kind = event[0]
+        if kind=="play_error":
+            if event[-1] is not self.play_stop or self.play_stop.is_set(): return
+            self._stop_audio(); self.status.set(event[1].splitlines()[0]); messagebox.showerror("재생 오류",event[1])
+        elif kind=="audio_meter":
+            if self.playing and event[1] is self.play_stop and not event[1].is_set():
+                peak = event[2]
+                self.audio_meter_var.set((f"피크 {peak:.1f} dBFS" if math.isfinite(peak) else "피크 -∞ dBFS")
+                                         + (" · 주의" if peak >= -.1 else ""))
+        elif kind=="play_end":
+            if event[-1] is not self.play_stop or self.play_stop.is_set(): return
+            self._stop_audio(); self.position=self.duration; self._refresh(False)
+
+    def _handle_export_event(self, event):
+        kind = event[0]
+        if kind=="progress":
+            self.progress.set(event[1]); self.status.set(f"MP4 내보내는 중… {event[1]}%")
+            if self.export_dialog and self.export_dialog.winfo_exists():
+                self.export_status_label.configure(text=f"MP4 만드는 중… {event[1]}%")
+        elif kind=="encoder_status":
+            self.export_encoder_status = event[1]; self.status.set(event[1])
+            if self.export_dialog and self.export_dialog.winfo_exists():
+                self.export_status_label.configure(text=event[1])
+        elif kind=="audio_status":
+            self.export_audio_status = event[1]; self.status.set(event[1])
+            if self.export_dialog and self.export_dialog.winfo_exists():
+                self.export_status_label.configure(text=event[1])
+        elif kind=="export_done":
+            self.exporting=False; self.last_output=event[1]; self.progress.set(100)
+            self.render_preview()
+            self.cancel_button.configure(state="disabled")
+            self.open_file.configure(state="normal"); self.open_folder.configure(state="normal")
+            self._show_job_controls(complete=True); self.status.set("완료: "+str(event[1]))
+            if self.export_dialog and self.export_dialog.winfo_exists():
+                self._show_export_result(event[1])
+        elif kind=="export_error":
+            self.exporting=False; self.cancel_button.configure(state="disabled")
+            self.render_preview()
+            self._show_job_controls(); self.status.set(event[1].splitlines()[0])
+            if self.export_dialog and self.export_dialog.winfo_exists():
+                self.export_status_label.configure(text=event[1].splitlines()[0])
+                self.export_start_button.configure(state="normal")
+                self.export_cancel_button.configure(text="닫기")
+            elif "취소" not in event[1]: messagebox.showerror("변환 오류",event[1])
 
     def close(self):
         self._commit_text_draft()
@@ -2086,7 +2149,5 @@ class EditorApp(ProjectSessionMixin, BaseEditor):
         self._discard_recovery()
         self._save_ui_settings(); self._stop_audio(); self.audio_cancel.set()
         self._dispose_videos()
-        self.media_executor.shutdown(wait=False, cancel_futures=True)
-        if self.audio_thread: self.audio_thread.join(timeout=3)
-        if self.play_thread: self.play_thread.join(timeout=2)
+        self.media_executor.shutdown(wait=False)
         self._dispose_pcm(); self.root.destroy()

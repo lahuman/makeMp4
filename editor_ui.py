@@ -294,6 +294,13 @@ class EditorApp:
             ttk.Button(media_actions, text="삭제", style="Danger.TButton",
                        command=self.delete_media).grid(row=0, column=1, padx=(4, 0))
         self.audio_info.pack(side="bottom", fill="x")
+        def fit_library(event):
+            compact = event.height < 420
+            tools.configure(padding=(12, 3 if compact else 10))
+            filters.configure(padding=(12, 3 if compact else 10))
+            media_actions.pack_configure(pady=4 if compact else 12)
+            self.audio_info.configure(padding=(10, 3 if compact else 8))
+        left.bind("<Configure>", fit_library, add="+")
         ttk.Separator(left).pack(side="bottom", fill="x", padx=14)
         library_wrap = ttk.Frame(left, style="Panel.TFrame"); library_wrap.pack(fill="both", expand=True)
         library_wrap.columnconfigure(0, weight=1)
@@ -638,7 +645,7 @@ class EditorApp:
             if self.library_filter.get() not in ("전체", kind): continue
             if query and query not in Path(a["path"]).name.casefold(): continue
             selected = a["id"] == self.library_selection
-            row = ttk.Frame(self.library_frame, padding=8,
+            row = ttk.Frame(self.library_frame, padding=(8, 4) if is_audio else 8,
                             style="Selected.TFrame" if selected else "Library.TFrame")
             if icon_view and not is_audio:
                 row.grid(row=shown//2, column=shown%2, sticky="nsew", padx=4, pady=4)
@@ -1501,19 +1508,39 @@ class EditorApp:
         if self.root.state() in ("iconic", "withdrawn"): return True
         if dialog.state() in ("iconic", "withdrawn"): dialog.deiconify()
         dialog.lift()
-        (dialog.focus_lastfor() or dialog).focus_set()
+        self._focus_export_control(dialog)
         return True
 
+    def _focus_export_control(self, dialog):
+        if not dialog or dialog is not self.export_dialog or not dialog.winfo_viewable(): return
+        target = dialog.focus_lastfor()
+        if self.export_result_button.winfo_ismapped():
+            target = self.export_result_button
+        elif not target or target is dialog or not target.winfo_ismapped():
+            target = self.export_name_entry if self.export_name_entry.winfo_ismapped() else dialog
+        focus = self.root.focus_get()
+        if focus and focus.winfo_toplevel() is self.root:
+            target.focus_force()
+        else:
+            target.focus_set()
+
     def _on_export_owner_activate(self, event):
-        if event.widget is self.root and self.root.state() not in ("iconic", "withdrawn"):
-            # Restore after the window manager has remapped owned windows.
-            self.root.after_idle(self._activate_export_dialog)
+        if event.widget is not self.root or self.root.state() in ("iconic", "withdrawn"): return
+        dialog = self.export_dialog
+        if not dialog or not dialog.winfo_exists() or dialog.state() == "withdrawn": return
+        # Let Windows finish transferring focus from the restored owner.
+        self.root.after_idle(self._restore_export_focus, dialog)
+
+    def _restore_export_focus(self, dialog):
+        if dialog is self.export_dialog and dialog.winfo_exists() and dialog.state() != "withdrawn":
+            self._activate_export_dialog()
 
     def _on_export_dialog_visibility(self, event):
         dialog = self.export_dialog
         if event.widget is not dialog or not dialog.winfo_exists(): return
         if event.type == tk.EventType.Map:
             dialog.grab_set()
+            self.root.after_idle(self._focus_export_control, dialog)
         elif dialog.grab_current() is dialog:
             # A hidden modal window must not keep the editor's input grab.
             dialog.grab_release()
@@ -1548,8 +1575,8 @@ class EditorApp:
         self.export_form = ttk.Frame(body, style="Panel.TFrame")
         self.export_form.pack(fill="x")
         ttk.Label(self.export_form, text="파일 이름").pack(anchor="w")
-        name_entry = ttk.Entry(self.export_form, textvariable=self.export_name_var, width=48)
-        name_entry.pack(fill="x", pady=(3, 3))
+        self.export_name_entry = ttk.Entry(self.export_form, textvariable=self.export_name_var, width=48)
+        self.export_name_entry.pack(fill="x", pady=(3, 3))
         ttk.Label(self.export_form, text='사용할 수 없는 문자 < > : " / \\ | ? * 는 자동으로 제거됩니다.',
                   style="Muted.TLabel").pack(anchor="w", pady=(0, 9))
         ttk.Label(self.export_form, text="저장 폴더").pack(anchor="w")
@@ -1599,7 +1626,7 @@ class EditorApp:
         self.export_copy_button = ttk.Button(buttons, text="경로 복사", command=self._copy_export_path)
         dialog.protocol("WM_DELETE_WINDOW", self._close_export_dialog)
         dialog.grab_set()
-        name_entry.focus_set()
+        self.export_name_entry.focus_set()
 
     def _browse_export_folder(self):
         path = filedialog.askdirectory(parent=self.export_dialog, initialdir=self.export_folder_var.get())
@@ -1640,6 +1667,7 @@ class EditorApp:
         self.export_start_button.pack_forget()
         self.export_cancel_button.configure(text="닫기")
         self.export_folder_button.pack(side="left", padx=(7, 0))
+        self.export_result_button.bind("<Map>", lambda event: self._focus_export_control(self.export_dialog))
         self.export_result_button.pack(side="left", padx=(7, 0))
         self.export_copy_button.pack(side="left", padx=(7, 0))
 

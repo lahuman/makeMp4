@@ -1,5 +1,30 @@
 # 선율담
 
+## AI Agent로 영상 만들기
+
+새 Windows 빌드에서 GUI와 같은 폴더의 `syd.exe`를 사용한다. 실행 파일만 따로 옮기면 엔진과 FFmpeg를 찾을 수 없으므로 폴더 전체를 보관한다. 기존 공개 다운로드에는 CLI가 없을 수 있다. 작업 폴더에서 다음과 같이 실행한다. 소스에서 실행할 때는 `& $syd` 대신 가상환경 Python과 `agent_cli.py`의 절대 경로를 사용한다.
+
+~~~powershell
+$syd = "C:\Apps\Seonyuldam\syd.exe"
+& $syd create --media .\photos --audio .\song.mp3 --preset cinematic --title "여름 여행" -o trip.mp4
+~~~
+
+이 명령은 작업 폴더에 편집 가능한 trip.json과 검증한 trip.mp4를 함께 만든다. 같은 이름의 파일이 있으면 중단한다. MP4 없이 초안만 만들려면 `create trip.json --media photos`를 사용한다. 음악 없이 사진만 넣으면 사진당 4초다. `--seconds 3`으로 바꿀 수 있다. 사진 전용 타임라인은 이 버전의 GUI에서 열어야 한다.
+
+~~~powershell
+& $syd inspect trip.json
+& $syd preview trip.json --sheet 6
+& $syd edit trip.json --title "가족 여행" --gain 0.7
+& $syd render trip.json -o final.mp4
+& $syd open trip.json
+~~~
+
+- 입력, 프로젝트, 출력은 현재 작업 폴더 아래에 둔다. 로컬 v3 JSON을 사용한다. v1·v2는 GUI에서 v3로 변환 후 저장한다. 편집 명령은 해당 JSON을 갱신한다. 동시에 편집할 때는 inspect의 revision을 --revision으로 전달한다.
+- 기본 응답은 한 줄 JSON이다. 목록을 펼치기 전에 `syd skill`, `syd help apply`처럼 필요한 정보만 조회한다. `--fields`, `--limit`, `--quiet`로 더 줄일 수 있다. 오류 시 ok=false와 다음 조치를 확인한다.
+- [Agent 사용 가이드](skills/seonyuldam/SKILL.md)와 [프리셋·자막·일괄 편집·MCP 안내](skills/seonyuldam/references/usage.md)를 참조한다. MCP는 현재 폴더를 다루는 로컬 stdio 방식이다. 신뢰할 수 있는 미디어 전용 폴더에서 실행한다.
+- `syd render trip.json -o final.mp4 --background`는 작업 ID를 반환한다. 작업 폴더의 .syd에 기록되는 상태는 로컬 프로세스용이다. 시스템 종료 후 자동 재개하지 않는다. 강제 종료된 작업의 마지막 상태가 남을 수 있다.
+
+
 **2026-11-06 소스 작업본:** 프로젝트 입력·참조 검증, Windows 회귀 CI, 미디어 작업의 시간·공간 검사, 자동 복구, 회전 로그, 캐시 정리와 움직이는 사진의 원본 재사용을 추가했습니다. 프로젝트 열기·저장·복구 흐름은 `editor_session.py`로 분리했습니다. 기존 공개 다운로드와 `release` 폴더는 이 작업으로 교체하지 않습니다.
 
 - 자동 복구는 변경 내용을 15초마다 `%LOCALAPPDATA%/Seonyuldam/recovery`에 별도로 저장합니다. 입력 중인 문구도 포함하며 원본 프로젝트를 덮어쓰지 않습니다. 비정상 종료 후 다음 실행에서 복구를 선택하고 다른 이름으로 저장하세요. 복구 파일에는 문구와 미디어 경로가 들어 있습니다.
@@ -18,7 +43,7 @@
 
 출력 소리의 기본값은 피크 보호이며 자동으로 작은 소리를 키우지 않습니다. 정규화는 전체 믹스를 분석해 -16 LUFS / 최대 -2 dBTP를 목표로 처리합니다. 무음이나 너무 짧아 측정할 수 없는 구간은 피크 보호로 처리합니다. 완료 화면의 음량 수치는 AAC 압축 전 측정값입니다. 미리보기 재생에는 출력 소리 처리를 적용하지 않으며, 헤더의 dBFS 표시는 재생 믹스의 샘플 피크입니다. 명령줄은 기존 동작을 유지하고 `--audio-mode limit` 또는 `--audio-mode normalize`를 추가할 수 있습니다.
 
-**Windows용 다운로드:** [Google Drive에서 열기](https://drive.google.com/file/d/1wpl91SbwGffeCzujPD6Aezt0pU2hdmXb/view?usp=drive_link) · [웹 소개 페이지 소스](dist/index.html)
+[AI Agent 안내](https://lahuman.github.io/makeMp4/#agent) · **기존 Windows용 다운로드:** [Google Drive에서 열기](https://drive.google.com/file/d/1VAWCiBnAR5Hjulw-_L_hw4uZd0I9aDqF/view?usp=sharing) · [웹 소개 페이지 소스](dist/index.html)
 
 ![기존 편집기 예시: 겹친 이미지 2개와 음악 2개가 각각 별도 타임라인 행에 표시되고, 오른쪽에서 이미지 앞뒤 순서를 조절하는 모습](docs/images/editor-overview.png)
 

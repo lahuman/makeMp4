@@ -54,6 +54,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="선율담")
     parser.add_argument("--version", action="version", version="선율담 " + runtime.APP_VERSION)
     parser.add_argument("--build-info", action="store_true", help="빌드 진단 정보를 표시합니다.")
+    parser.add_argument("--project", type=Path, help="편집할 프로젝트 JSON")
     parser.add_argument("--convert", nargs=3, metavar=("AUDIO", "IMAGE", "OUTPUT"),
                         help=argparse.SUPPRESS)
     parser.add_argument("--ffmpeg", help=argparse.SUPPRESS)
@@ -93,10 +94,15 @@ def main() -> int:
     if icon_path.is_file():
         app_icon = tk.PhotoImage(file=str(icon_path))
         root.iconphoto(True, app_icon)
-    EditorApp(root)
+    app = EditorApp(root)
+    if args.project:
+        app.open_project(args.project)
     root.mainloop()
     return 0
 
 
 if __name__ == "__main__":
+    if getattr(sys, "frozen", False) and Path(sys.executable).stem.lower() == "syd":
+        from agent_cli import main as cli_main
+        raise SystemExit(cli_main())
     raise SystemExit(main())

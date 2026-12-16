@@ -20,7 +20,9 @@ from media_runtime import APP_VERSION
 ROOT = Path(__file__).resolve().parent
 RELEASE = ROOT / "release" / "Seonyuldam"
 FFMPEG_FILES = ("bin/ffmpeg.exe", "bin/ffprobe.exe", "LICENSE", "README.txt")
-SOURCE_FILES = ("NOTICE-FFmpeg.txt", "seonyuldam.py", "music_to_video.py", "editor_core.py",
+SOURCE_FILES = ("agent_cli.py", "agent_jobs.py", "agent_mcp.py", "auto_compose.py",
+                "project_service.py", "project_operations.py", "desktop.spec", "AGENT_PLAN.md",
+                "NOTICE-FFmpeg.txt", "seonyuldam.py", "music_to_video.py", "editor_core.py",
                 "editor_ui.py", "editor_ui_v2.py", "studio_theme.py", "video_media.py",
                 "project_validation.py", "media_runtime.py", "disk_cache.py", "recovery_store.py",
                 "editor_session.py", "requirements.txt", "requirements-release.txt", "ffmpeg-toolchain.json",
@@ -98,7 +100,7 @@ def promote_release(candidate, release):
     return backup if backup.exists() else None
 
 
-def main():
+def main(*, candidate_only=False):
     source_ffmpeg = find_ffmpeg(ROOT)
     if source_ffmpeg is None:
         raise SystemExit("FFmpeg/FFprobe 및 LICENSE/README가 없습니다. ffmpeg 폴더 또는 기존 작업 빌드의 FFmpeg를 준비하세요.")
@@ -107,14 +109,10 @@ def main():
     print("빌드 Python:", sys.executable, flush=True)
     print("FFmpeg:", source_ffmpeg, flush=True)
     build = ROOT / "build"
-    candidate_root = build / "release-candidate"
+    candidate_root = build / ("agent-dist" if candidate_only else "release-candidate")
     command = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean",
-               "--windowed", "--onedir", "--exclude-module", "numpy",
-               "--icon", str(ROOT / "assets" / "app_icon.ico"),
-               "--add-data", str(ROOT / "assets" / "app_icon.png") + ";assets",
-               "--name", "Seonyuldam", "--distpath", str(candidate_root),
-               "--specpath", str(build),
-               "--workpath", str(build / "pyinstaller"), str(ROOT / "seonyuldam.py")]
+               "--distpath", str(candidate_root), "--workpath", str(build / "pyinstaller"),
+               str(ROOT / "desktop.spec")]
     subprocess.run(command, cwd=ROOT, check=True)
     candidate = candidate_root / "Seonyuldam"
     dest_ff = candidate / "ffmpeg"
@@ -123,6 +121,7 @@ def main():
         shutil.copy2(source_ffmpeg / item, dest_ff / item)
     for name in SOURCE_FILES:
         shutil.copy2(ROOT / name, candidate / name)
+    shutil.copytree(ROOT / "skills/seonyuldam", candidate / "skills/seonyuldam")
     with tempfile.TemporaryDirectory(prefix="music_video_smoke_", dir=build) as tmp:
         folder = Path(tmp)
         audio, image, output = folder / "시험 음악.wav", folder / "세로 사진.png", folder / "결과.mp4"
@@ -132,6 +131,11 @@ def main():
                             for n in range(48000))
             file.writeframes(data)
         Image.new("RGB", (300, 500), "#2070c0").save(image)
+        agent = subprocess.run([str(candidate / "syd.exe"), "create", "--images", image.name,
+                                "--audio", audio.name, "-o", "agent.mp4"], cwd=folder,
+                               capture_output=True, encoding="utf8", check=True, timeout=90)
+        if not json.loads(agent.stdout).get("verified") or not (folder / "agent.json").is_file():
+            raise RuntimeError("syd.exe 프로젝트 및 MP4 검사 실패")
         result = subprocess.run([str(candidate / "Seonyuldam.exe"), "--convert",
                                  str(audio), str(image), str(output)],
                                 timeout=90, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -151,6 +155,7 @@ def main():
                         "-f", "null", "-"], capture_output=True, check=True, timeout=60,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     write_manifest(candidate, toolchain, dependencies)
+    if candidate_only: return candidate
     backup = promote_release(candidate, RELEASE)
     if backup: print("이전 배포본 백업:", backup)
     print("배포 완료:", RELEASE)

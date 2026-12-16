@@ -5,7 +5,9 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox
 
+import disk_cache
 import editor_core as core
+import video_media
 import media_runtime as runtime
 from recovery_store import RecoveryStore
 
@@ -19,6 +21,7 @@ class ProjectSessionMixin:
 
     def _init_recovery(self):
         self.recovery = None
+        self._last_recovery = None
         self._recovery_timer = None
         try:
             self.recovery = RecoveryStore(self.ui_settings_file.parent / "recovery")
@@ -39,6 +42,7 @@ class ProjectSessionMixin:
             self.recovery = None
 
     def _discard_recovery(self):
+        self._last_recovery = None
         store = getattr(self, "recovery", None)
         if store:
             try: store.discard()
@@ -46,16 +50,26 @@ class ProjectSessionMixin:
 
     def _save_recovery(self):
         try:
-            if self.recovery:
-                snapshot = copy.deepcopy(self.project)
-                changed = self.dirty
-                if self.text_draft:
-                    ident, widget = self.text_draft
-                    value = widget.get("1.0", "end-1c")
-                    item = next((t for t in snapshot["texts"] if t["id"] == ident), None)
-                    if item and item["text"] != value:
-                        item["text"] = value; changed = True
-                if changed: self.recovery.save(snapshot)
+            if not self.recovery: return
+            project = self.project
+            draft = None
+            if self.text_draft:
+                ident, widget = self.text_draft
+                value = widget.get("1.0", "end-1c")
+                item = next((x for x in project["texts"] if x["id"] == ident), None)
+                if item and item["text"] != value:
+                    draft = (ident, value)
+            if not self.dirty and not draft:
+                if self._last_recovery is not None: self._discard_recovery()
+                return
+            if self._last_recovery == (project, draft): return
+            snapshot = copy.deepcopy(project)
+            if draft:
+                texts = [dict(x, text=value) if x["id"] == ident else x for x in snapshot["texts"]]
+                self.recovery.save(dict(snapshot, texts=texts))
+            else:
+                self.recovery.save(snapshot)
+            self._last_recovery = (snapshot, draft)
         except (OSError, core.EditorError, tk.TclError) as error:
             runtime.log_failure("recovery_save", error)
             self.status.set("자동 복구 저장에 실패했습니다. 파일 > 저장으로 작업을 보관하세요.")
@@ -63,7 +77,7 @@ class ProjectSessionMixin:
             self._recovery_timer = self.root.after(15000, self._save_recovery)
 
     def _offer_recovery(self):
-        if not self.recovery or self.dirty: return
+        if not self.recovery or self.dirty or self.project_file: return
         try:
             for path in self.recovery.candidates():
                 try: data = core.load_project(path)
@@ -108,10 +122,10 @@ class ProjectSessionMixin:
         self.dirty = False; self.revision += 1; self.scene_cache_key = None
         self._refresh()
 
-    def open_project(self):
+    def open_project(self, path=None):
         self._commit_text_draft()
         if not self._editable() or not self._confirm_dirty(): return
-        path = filedialog.askopenfilename(filetypes=[("프로젝트 JSON", "*.json")])
+        path = path or filedialog.askopenfilename(filetypes=[("프로젝트 JSON", "*.json")])
         if not path: return
         try:
             data = core.load_project(path)
@@ -132,10 +146,67 @@ class ProjectSessionMixin:
                 end = core.total_frames(duration)
                 cues = sorted(data["images"], key=lambda c: c["start"])
                 if cues: cues[-1]["end"] = max(cues[-1]["start"] + 1, end)
+            checks = [(kind, ident) for kind, ident, _ in missing if kind in ("audio", "video")]
+            if checks:
+                self._check_replacements(data, Path(path), checks)
+                return
             self._adopt_project(data, Path(path), dirty=bool(missing or data.get("_migrated")))
             if data.get("_migrated"): self.status.set("이전 프로젝트를 변환했습니다. 저장 시 _v3 이름을 사용하세요.")
         except core.EditorError as e: messagebox.showerror("열기 오류", str(e))
 
+
+    def _check_replacements(self, data, path, checks):
+        # Decode into the ordinary disk cache before replacing the live document.
+        ffmpeg, ffprobe = self.tool("ffmpeg"), self.tool("ffprobe")
+        revision = self.revision
+        cancel = threading.Event()
+        key = ("relink", None)
+        previous = self.media_job_cancels.get(key)
+        if previous: previous.set()
+        self.media_job_cancels[key] = cancel
+        self.status.set("다시 연결한 미디어의 편집 구간을 확인하고 있습니다…")
+        self.cancel_button.configure(state="normal")
+        self._show_job_controls(running=True)
+
+        def check():
+            for kind, ident in checks:
+                if cancel.is_set(): return
+                asset = next(a for a in data[kind + "_assets"] if a["id"] == ident)
+                if kind == "audio":
+                    duration = core.probe_audio(asset["path"], ffprobe, cancel)
+                    _, _, samples = core.analyze_audio_asset(asset["path"], ffmpeg, cancel, duration=duration)
+                    asset["samples"] = samples
+                    if data.get("_migrated_v1"):
+                        data["audio_clips"][0]["source_out"] = samples
+                else:
+                    prepared = video_media.prepare_video(asset["path"], ffmpeg, ffprobe, cancel)
+                    self._video_metadata(asset, prepared)
+            core.validate_project(data)
+
+        future = self.media_executor.submit(disk_cache.run_import, self.cache_owner, check)
+
+        def finish():
+            if self.media_job_cancels.get(key) is not cancel: return
+            if not future.done():
+                self.root.after(50, finish)
+                return
+            del self.media_job_cancels[key]
+            if not self.exporting:
+                self.cancel_button.configure(state="disabled")
+                self._show_job_controls()
+                self._update_audio_import_display()
+            if cancel.is_set() or self.revision != revision or self.exporting or self.text_draft:
+                self.status.set("다시 연결을 취소했습니다. 현재 프로젝트를 유지합니다.")
+                return
+            try:
+                future.result()
+                self._adopt_project(data, path, dirty=True)
+            except Exception as error:
+                runtime.log_failure("relink", error)
+                self.status.set("다시 연결하지 못했습니다. 현재 프로젝트를 유지합니다.")
+                messagebox.showerror("다시 연결 오류", str(error))
+
+        self.root.after(50, finish)
 
     def _adopt_project(self, data, path, dirty=False):
         core.validate_project(data)

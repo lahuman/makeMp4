@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from PIL import Image, ImageChops
+import disk_cache
 import editor_core as core
 from editor_session import ProjectSessionMixin
 import media_runtime as runtime
@@ -67,6 +68,27 @@ class RuntimeTests(unittest.TestCase):
 
 
 class OwnershipTests(unittest.TestCase):
+    def test_shared_cache_pin_released_after_last_project(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            cache = DiskCache(root)
+            try:
+                key = "a"*64
+                file = root / (key + ".mp4")
+                file.write_bytes(b"active")
+                first, second = object(), object()
+                with patch.dict(disk_cache._managers, {str(root.resolve()): cache}):
+                    for owner in (first, second):
+                        disk_cache.run_import(owner, lambda: disk_cache.pin_cache(root, key))
+                    disk_cache.release_project(first)
+                    cache.pin("b"*64, budget=0)
+                    self.assertTrue(file.exists())
+                    disk_cache.release_project(second)
+                    cache.pin("c"*64, budget=0)
+                    self.assertFalse(file.exists())
+            finally:
+                cache.close()
+
     def test_budget_preserves_active_unknown_files_and_other_instances(self):
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder); active="a"*64; stale="b"*64

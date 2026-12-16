@@ -1,6 +1,7 @@
 """Compare full MP4 export of a late original-video trim, with bounded hashing."""
 import copy
 import hashlib
+import argparse
 import json
 from pathlib import Path
 import statistics
@@ -19,6 +20,9 @@ import video_media
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--report", type=Path)
+    args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]/"build/source-export"
     root.mkdir(parents=True,exist_ok=True)
     work = root/("benchmark-"+uuid.uuid4().hex[:8]); work.mkdir()
@@ -82,7 +86,7 @@ def main():
                   quality=core.DEFAULT_EXPORT_QUALITY,encoder="libx264",runs=runs,medians=medians,
                   reduction_percent=(1-medians["seek"]/medians["legacy"])*100,matching_rgb_sha256=expected,
                   scope="Full export including audio mix, source decode, composition, encoding and mux; excludes source probe and validation decode")
-    (root/"benchmark.json").write_text(json.dumps(result,indent=2),encoding="utf-8")
+    (args.report or root / "benchmark.json").write_text(json.dumps(result,indent=2),encoding="utf-8")
     print(json.dumps(result),flush=True)
 
 

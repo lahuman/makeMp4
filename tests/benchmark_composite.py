@@ -27,6 +27,7 @@ class Frames:
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--baseline", type=Path, required=True)
+    parser.add_argument("--report", type=Path)
     args = parser.parse_args()
     spec = importlib.util.spec_from_file_location("compositor_baseline",args.baseline.resolve())
     baseline = importlib.util.module_from_spec(spec); spec.loader.exec_module(baseline)
@@ -83,7 +84,7 @@ def main():
     result = dict(baseline=str(args.baseline.resolve()),baseline_sha256=hashlib.sha256(args.baseline.read_bytes()).hexdigest(),
                   optimized_sha256=hashlib.sha256(Path(core.__file__).read_bytes()).hexdigest(),cases=cases,
                   scope="Warm-cache Pillow compositor plus RGB bytes/hash; excludes decoding, encoding and UI")
-    (root/"composite-benchmark.json").write_text(json.dumps(result,indent=2),encoding="utf-8")
+    (args.report or root / "composite-benchmark.json").write_text(json.dumps(result,indent=2),encoding="utf-8")
     print(json.dumps(result),flush=True)
 
 

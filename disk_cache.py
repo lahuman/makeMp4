@@ -15,6 +15,24 @@ CACHE_MAX_AGE = 30 * 86400
 ARTIFACT = re.compile(r"([0-9a-f]{64})\.(f32le|peaks|mp4|png|json)$")
 _managers = {}
 _mutex = threading.RLock()
+_import = threading.local()
+
+
+def run_import(owner, worker):
+    _import.owner = owner
+    try:
+        worker()
+    finally:
+        del _import.owner
+
+
+def release_project(owner):
+    with _mutex:
+        for manager in _managers.values():
+            for key, owners in list(manager.owners.items()):
+                owners.discard(owner)
+                if not owners:
+                    del manager.owners[key]
 
 
 class FileLease:
@@ -47,18 +65,21 @@ class DiskCache:
     def __init__(self, root):
         self.root = Path(root).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
-        self.keys = set()
+        self.owners = {}
         self.lease = FileLease(self.root / (".session-" + uuid.uuid4().hex + ".lock"))
         if not self.lease.acquire(): raise OSError("cache session busy")
 
     def pin(self, key, budget=CACHE_BUDGET, max_age=CACHE_MAX_AGE):
-        if key in self.keys: return
+        owner = getattr(_import, "owner", None)
+        if key in self.owners:
+            self.owners[key].add(owner)
+            return
         maintenance = FileLease(self.root / ".maintenance.lock")
         deadline = time.monotonic() + 30
         while not maintenance.acquire():
             if time.monotonic() >= deadline: raise EditorError("캐시 정리를 기다리는 시간이 초과되었습니다.")
             time.sleep(.05)
-        self.keys.add(key)
+        self.owners[key] = {owner}
         try:
             for path in self.root.glob(".session-*.lock"):
                 if path == self.lease.path: continue
@@ -75,7 +96,7 @@ class DiskCache:
             total = sum(size for entries in groups.values() for _, size, _ in entries)
             now = time.time()
             for ident, entries in sorted(groups.items(), key=lambda pair: max(x[2] for x in pair[1])):
-                if ident in self.keys: continue
+                if ident in self.owners: continue
                 if total <= budget and now-max(x[2] for x in entries) <= max_age: continue
                 # Delete manifest first so a partial cleanup cannot be reused as complete.
                 for path, size, _ in sorted(entries, key=lambda x: x[0].suffix != ".json"):
@@ -91,7 +112,7 @@ class DiskCache:
 
 
 def pin_cache(root, key):
-    # Keep all files referenced by this process pinned, including undo history.
+    # Each open project protects its imports, including undo history. CLI pins last until exit.
     with _mutex:
         try:
             root = str(Path(root).resolve())

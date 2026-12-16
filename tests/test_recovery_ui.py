@@ -1,11 +1,15 @@
 """Real Tk lifecycle checks for atomic project adoption and recovery drafts."""
 import copy
 import json
+from functools import partial
 import os
 from pathlib import Path
 import tempfile
+import threading
+import time
 import tkinter as tk
 import unittest
+import wave
 from unittest.mock import patch
 
 import editor_core as core
@@ -89,3 +93,148 @@ class RecoveryUITests(unittest.TestCase):
                 self.app._offer_recovery()
                 prompt.assert_not_called()
         finally: other.close(discard=True)
+
+    def audio_project(self, samples=100):
+        asset = dict(id="a", path="a.wav", samples=samples)
+        self.app.project["audio_assets"] = [asset]
+        self.app.audio_generation_by_id["a"] = 1
+        return asset
+
+    def test_reanalysis_keeps_empty_track(self):
+        self.audio_project()
+        self.app.events.put(("audio_ready_v2", "a", 1, "a.pcm", [], 100, False))
+        self.app._poll()
+        self.assertEqual(self.app.project["audio_clips"], [])
+        self.assertFalse(self.app.dirty)
+        self.assertFalse(self.app.undo)
+
+    def test_short_audio_preserves_valid_project(self):
+        self.audio_project()
+        self.app.project["audio_clips"] = [dict(core.audio_defaults("a", 0, 100), source_in=60)]
+        original = copy.deepcopy(self.app.project)
+        self.app.events.put(("audio_ready_v2", "a", 1, "a.pcm", [], 40, False))
+        self.app._poll()
+        core.validate_project(self.app.project)
+        self.assertEqual(original, self.app.project)
+        self.assertNotIn("a", self.app.audio_cache)
+
+    def test_cached_audio_restores_metadata(self):
+        asset = self.audio_project(0)
+        self.app.audio_cache["a"] = dict(samples=100, path="a.wav")
+        self.app._recheck_audio()
+        self.assertEqual(asset["samples"], 100)
+
+    def test_late_playback_events(self):
+        old = object()
+        with patch.object(self.app, "_stop_audio") as stop, patch("editor_ui_v2.messagebox.showerror") as error:
+            self.app.events.put(("play_end", old))
+            self.app.events.put(("play_error", "late", old))
+            self.app._poll()
+            stop.assert_not_called()
+            error.assert_not_called()
+            self.app.events.put(("play_end", self.app.play_stop))
+            self.app._poll()
+            stop.assert_called_once()
+
+    def test_no_duplicate_recovery_and_retry(self):
+        self.app.dirty = True
+        with patch.object(self.app.recovery, "save", side_effect=[OSError(), None, None]) as save:
+            for _ in range(3): self.app._save_recovery()
+            self.assertEqual(save.call_count, 2)
+
+    def test_first_import_places_clip_and_redo_recovers_samples(self):
+        audio = self.work / "first.wav"
+        audio.touch()
+        with patch("editor_ui_v2.filedialog.askopenfilenames", return_value=[str(audio)]), \
+                patch.object(self.app, "tool", return_value="tool"), \
+                patch.object(core, "probe_audio", return_value=1), \
+                patch.object(core, "analyze_audio_asset", return_value=("a.pcm", [], core.RATE)):
+            self.app.choose_audio()
+            self.app.media_executor.submit(lambda: None).result(timeout=3)
+            self.app._poll()
+        self.assertEqual(len(self.app.project["audio_clips"]), 1)
+        self.app.undo_action()
+        self.assertFalse(self.app.project["audio_clips"])
+        self.app.redo_action()
+        self.assertEqual(self.app.project["audio_assets"][0]["samples"], core.RATE)
+        core.validate_project(self.app.project)
+
+    def test_short_video_preserves_saved_range(self):
+        asset = dict(id="v", path="v.mp4", frames=50)
+        self.app.project["video_assets"] = [asset]
+        self.app.project["videos"] = [core.video_defaults("v", 0, 50)]
+        self.app.video_generation_by_id["v"] = 3
+        self.app._handle_video_event(("video_ready", "v", 3, dict(frames=49)))
+        self.assertEqual(asset["frames"], 50)
+        self.assertNotIn("v", self.app.video_cache)
+        core.validate_project(self.app.project)
+
+    def test_short_replacement_rejected_before_adoption(self):
+        original = self.app.project
+        data = core.fresh()
+        data["audio_assets"] = [dict(id="a", path="new.wav", samples=100)]
+        data["audio_clips"] = [core.audio_defaults("a", 0, 100)]
+        with patch.object(self.app, "tool", return_value="tool"), \
+                patch.object(core, "probe_audio", return_value=1), \
+                patch.object(core, "analyze_audio_asset", return_value=("a.pcm", [], 99)), \
+                patch("editor_session.messagebox.showerror") as error:
+            self.app._check_replacements(data, self.work/"open.json", [("audio","a")])
+            deadline = time.monotonic() + 3
+            while not error.called and time.monotonic() < deadline:
+                self.root.update()
+                time.sleep(.01)
+            error.assert_called_once()
+        self.assertIs(self.app.project, original)
+
+    def test_project_switch_does_not_wait_for_worker_or_adopt_old_results(self):
+        started, release = threading.Event(), threading.Event()
+        def worker():
+            started.set()
+            if not release.wait(4): raise AssertionError("Tk waited for worker")
+            self.app.events.put(("audio_ready_v2", "a", 1, "old.pcm", [], 100, True))
+        self.audio_project()
+        future = self.app.media_executor.submit(worker)
+        try:
+            self.assertTrue(started.wait(2))
+            self.app.new_project()
+            self.assertFalse(future.done())
+        finally:
+            release.set()
+        future.result(timeout=2)
+        self.app._poll()
+        self.assertFalse(self.app.audio_cache)
+        self.assertFalse(self.app.project["audio_assets"])
+
+    def test_same_id_cancellation_is_separate(self):
+        with patch.object(self.app, "tool", return_value="tool"), \
+                patch.object(self.app.media_executor, "submit"):
+            self.app._analyze_asset(dict(id="same", path="a.wav"))
+            self.app._prepare_video(dict(id="same", path="v.mp4"))
+            jobs = self.app.media_job_cancels
+            self.assertIsNot(jobs["audio", "same"], jobs["video", "same"])
+            self.app.cancel_job()
+            self.assertTrue(all(job.is_set() for job in jobs.values()))
+
+    def test_replacement_with_longer_audio_keeps_trim(self):
+        path = self.work / "replacement.wav"
+        with wave.open(str(path), "wb") as audio:
+            audio.setparams((2, 2, core.RATE, 0, "NONE", ""))
+            audio.writeframes(bytes(4 * core.RATE))
+        data = core.fresh()
+        data["audio_assets"] = [dict(id="a", path=str(path), samples=100)]
+        data["audio_clips"] = [dict(core.audio_defaults("a", 0, 100), source_in=60)]
+        target = self.work / "open.json"
+        analyze = partial(core.analyze_audio_asset, cache_dir=self.work / "cache")
+        with patch.object(core, "analyze_audio_asset", analyze), patch("editor_session.messagebox.showerror") as error:
+            self.app._check_replacements(data, target, [("audio", "a")])
+            deadline = time.monotonic() + 10
+            while "a" not in self.app.audio_cache and not error.called and time.monotonic() < deadline:
+                self.root.update()
+                time.sleep(.01)
+            error.assert_not_called()
+        self.assertEqual(self.app.project_file, target)
+        self.assertEqual(self.app.audio_cache["a"]["samples"], core.RATE)
+        clip = self.app.project["audio_clips"][0]
+        self.assertEqual((clip["source_in"], clip["source_out"]), (60, 100))
+        self.assertTrue(self.app.dirty)
+        core.validate_project(self.app.project)
