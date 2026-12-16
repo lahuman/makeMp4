@@ -71,3 +71,58 @@ jobs:
       - name: Benchmark project switches and recovery
         if: github.event_name == 'workflow_dispatch'
         run: python -B -X utf8 tests/benchmark_session.py
+
+      - name: Build and verify Windows package
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'Release Windows v')
+        shell: pwsh
+        env:
+          RELEASE_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          $version = python -c "from media_runtime import APP_VERSION; print(APP_VERSION)"
+          if ($version -notmatch '^\d{4}\.\d{2}\.\d{2}$' -or $env:RELEASE_MESSAGE.Trim() -ne "Release Windows v$version") {
+            throw "Release commit must match APP_VERSION"
+          }
+          $bin = Split-Path (Get-Command ffmpeg.exe).Source
+          Copy-Item -LiteralPath (Split-Path $bin) -Destination ffmpeg -Recurse
+          python -B -X utf8 build_release.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $info = Get-Content release/Seonyuldam/build-info.json -Raw | ConvertFrom-Json
+          if ($info.source_commit -ne $env:GITHUB_SHA -or $info.source_dirty -ne $false) {
+            git status --short
+            throw "Unexpected build source"
+          }
+          python -m zipfile -c Seonyuldam-Agent-Windows.zip release/Seonyuldam
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "tag=v$version" >> $env:GITHUB_OUTPUT
+        id: package
+      - uses: actions/upload-artifact@v4
+        if: steps.package.outputs.tag
+        with:
+          name: windows-release
+          path: Seonyuldam-Agent-Windows.zip
+          if-no-files-found: error
+          retention-days: 1
+    outputs:
+      tag: ${{ steps.package.outputs.tag }}
+
+  publish:
+    needs: regression
+    if: needs.regression.outputs.tag && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-release
+      - name: Publish Windows ZIP and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.regression.outputs.tag }}
+        run: |
+          file=Seonyuldam-Agent-Windows.zip
+          unzip -tq "$file"
+          sha256sum "$file" > "$file.sha256"
+          gh release create "$TAG" "$file" "$file.sha256" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "선율담 $TAG · Windows Agent" \
+            --notes "ZIP 전체를 풀고 Seonyuldam.exe로 편집하거나 syd.exe로 영상을 자동 제작하세요. Agent 스킬과 MCP 사용 안내는 skills/seonyuldam 폴더에 있습니다."
