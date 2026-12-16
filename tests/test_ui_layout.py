@@ -209,6 +209,13 @@ class InitialLayoutTests(unittest.TestCase):
         self.addCleanup(self.env.stop)
         self.root = tk.Tk()
         self.root.withdraw()
+        # Hosted Windows desktops may cap Tk windows at 1024x768. Keep real
+        # widget layout at the reference size, including on smaller displays.
+        self.root.maxsize(1920, 1080)
+        for method, pixels in (("winfo_screenwidth", 1920), ("winfo_screenheight", 1080)):
+            screen = patch.object(self.root, method, return_value=pixels)
+            screen.start()
+            self.addCleanup(screen.stop)
         self.callback_errors = []
         self.root.report_callback_exception = lambda *error: self.callback_errors.append(error)
         self.addCleanup(self.destroy_root)
