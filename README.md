@@ -43,7 +43,7 @@ $syd = "C:\Apps\Seonyuldam\syd.exe"
 
 출력 소리의 기본값은 피크 보호이며 자동으로 작은 소리를 키우지 않습니다. 정규화는 전체 믹스를 분석해 -16 LUFS / 최대 -2 dBTP를 목표로 처리합니다. 무음이나 너무 짧아 측정할 수 없는 구간은 피크 보호로 처리합니다. 완료 화면의 음량 수치는 AAC 압축 전 측정값입니다. 미리보기 재생에는 출력 소리 처리를 적용하지 않으며, 헤더의 dBFS 표시는 재생 믹스의 샘플 피크입니다. 명령줄은 기존 동작을 유지하고 `--audio-mode limit` 또는 `--audio-mode normalize`를 추가할 수 있습니다.
 
-[AI Agent 안내](https://lahuman.github.io/makeMp4/#agent) · [Windows ZIP 다운로드 (GUI + Agent)](https://github.com/lahuman/makeMp4/releases/latest/download/Seonyuldam-Agent-Windows.zip) · [웹 소개 페이지 소스](dist/index.html)
+[AI Agent 안내](https://lahuman.github.io/makeMp4/#agent) · [Windows v2026.12.21 다운로드 (GUI + Agent)](https://github.com/lahuman/makeMp4/releases/download/v2026.12.21/Seonyuldam-Agent-Windows.zip) · [SHA-256](https://github.com/lahuman/makeMp4/releases/download/v2026.12.21/Seonyuldam-Agent-Windows.zip.sha256) · [웹 소개 페이지 소스](dist/index.html)
 
 ![기존 편집기 예시: 겹친 이미지 2개와 음악 2개가 각각 별도 타임라인 행에 표시되고, 오른쪽에서 이미지 앞뒤 순서를 조절하는 모습](docs/images/editor-overview.png)
 
