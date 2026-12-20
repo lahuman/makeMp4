@@ -61,6 +61,15 @@ class AgentTests(unittest.TestCase):
         subprocess.run([bundled_tool("ffmpeg"), "-v","error","-xerror","-i","여행.mp4",
                         "-f","null","-"], check=True, timeout=30)
 
+    def test_verify_rejects_truncated_faststart_movie(self):
+        self.cmd("create", "--images", "사진", "--seconds", "0.5", "-o", "full.mp4")
+        self.cmd("verify", "full.mp4")
+        data = Path("full.mp4").read_bytes()
+        Path("cut.mp4").write_bytes(data[:len(data) * 9 // 10])
+        result = agent_cli.execute(["verify", "cut.mp4"])
+        self.assertFalse(result["ok"], result)
+        self.assertEqual(result["code"], "INVALID_MP4")
+
     def test_short_video_loops_and_render(self):
         subprocess.run([bundled_tool("ffmpeg"), "-nostdin", "-v","error","-f","lavfi","-i",
                         "color=cyan:s=320x180:r=30:d=0.5","-c:v","libx264","short.mp4"], check=True, timeout=30)
@@ -142,6 +151,10 @@ class AgentTests(unittest.TestCase):
         replies = list(map(json.loads,proc.stdout.splitlines()))
         self.assertEqual(len(replies),5)
         self.assertEqual(len(replies[1]["result"]["tools"]),7)
+        schemas = {t["name"]: t["inputSchema"] for t in replies[1]["result"]["tools"]}
+        self.assertEqual(schemas["video_create"]["properties"]["preset"]["enum"], list(agent_cli.PRESETS))
+        self.assertEqual(schemas["video_apply"]["required"], ["project", "operations"])
+        self.assertEqual(schemas["video_inspect"]["properties"]["from"]["type"], "number")
         self.assertFalse(replies[3]["result"]["isError"])
         self.assertIn("error", replies[4])
         self.assertEqual(core.load_project("a.json")["texts"][0]["text"],"여행")
@@ -149,7 +162,15 @@ class AgentTests(unittest.TestCase):
     def test_background_and_cancel(self):
         self.draft()
         for cancel in (True, False):
-            result = self.cmd("render","a.json","--background")
+            workers = []
+            launch = subprocess.Popen
+            def start_worker(*args, **kwargs):
+                workers.append(launch(*args, **kwargs))
+                return workers[-1]
+            with patch.object(agent_jobs.subprocess, "Popen", start_worker):
+                result = self.cmd("render","a.json","--background")
+            # Windows keeps the working directory locked until the worker exits.
+            self.addCleanup(workers[0].wait, timeout=15)
             job = result["job"]
             if cancel:
                 self.cmd("cancel",job)

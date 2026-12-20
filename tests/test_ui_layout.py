@@ -249,6 +249,22 @@ class InitialLayoutTests(unittest.TestCase):
         self.assertGreaterEqual(app.right.winfo_x(), app.body.sashpos(1))
         self.assertLessEqual(app.preview.winfo_rootx() + app.preview.winfo_width(), app.right.winfo_rootx())
 
+    def test_small_desktop_keeps_media_preview_and_export_visible(self):
+        with patch.object(self.root, "winfo_screenwidth", return_value=640), \
+                patch.object(self.root, "winfo_screenheight", return_value=480):
+            app = EditorApp(self.root)
+            self.root.deiconify()
+            self.settle()
+            for widget in (app.import_button, app.library_canvas, app.preview, app.play_button, app.timeline):
+                self.assertTrue(widget.winfo_viewable(), str(widget))
+            app.duration = 1
+            with patch("editor_ui.messagebox.askyesno", return_value=True):
+                app.start_export()
+            self.root.update()
+            self.assertLess(app.export_dialog.winfo_reqheight(), 420)
+            self.assertLess(app.export_dialog.winfo_reqwidth(), 640)
+            self.assertTrue(app.export_start_button.winfo_viewable())
+
     def test_first_run_with_delayed_window_mapping(self):
         app = EditorApp(self.root)
         self.settle(350)  # Startup timers expire before Windows maps the window.

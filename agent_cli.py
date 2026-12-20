@@ -15,15 +15,15 @@ from project_service import AgentError, require, local, relative
 from auto_compose import compose, PRESETS
 from project_operations import summary, timeline, apply
 
-GUIDE = """Work in a dedicated folder containing all media. Use relative paths. Read one JSON line; ok=false gives code/action. No overwrites.
-Make and verify: syd create --media photos --audio song.mp3 --preset cinematic --output trip.mp4
-Editable draft only: syd create trip.json --images photos --audio song.mp3
-Use --preset shorts for 9:16, --subtitles file.srt or .lrc, --title TEXT, --ending TEXT.
-Review only if needed: syd preview trip.json --sheet 6
-Inspect briefly: syd inspect trip.json. For IDs add --timeline --from 0 --to 10 --limit 5.
-Edit in one call: syd apply trip.json --file changes.json (JSON array; see syd help apply).
-Export: syd render trip.json --output final.mp4. For long work use --background then syd status ID.
-Use syd help COMMAND only when needed. Avoid reading the full project, listing assets or polling every frame."""
+GUIDE = """syd create --media photos --audio song.mp3 -o trip.mp4
+Writes trip.json and verified MP4. For draft only, replace -o trip.mp4 with trip.json.
+Use relative paths in a dedicated folder. No overwrites. On ok=false read code/action.
+Optional: --preset shorts (9:16), --title TEXT, --subtitles file.srt or .lrc.
+syd preview trip.json
+syd inspect trip.json --timeline --limit 5
+syd apply trip.json --file changes.json
+syd render trip.json -o final.mp4
+syd help COMMAND for details."""
 COMMANDS = "skill help doctor presets scan create inspect validate edit apply preview render verify open status cancel history batch mcp".split()
 TRANSITIONS = ("cut", "dissolve", "slide", "fade_black")
 
@@ -62,7 +62,7 @@ def parser(command):
     if command in ("apply", "edit", "create", "render", "batch"):
         p.add_argument("--dry-run", action="store_true")
     if command in ("scan", "inspect"):
-        p.add_argument("--summary", action="store_true", help="compact counts (default)")
+        p.add_argument("--summary", action="store_true", help=argparse.SUPPRESS)
     if command in ("scan", "inspect", "history"):
         p.add_argument("--limit", type=int, default=10)
         p.add_argument("--offset", type=int, default=0)
@@ -94,7 +94,7 @@ def parser(command):
     if command in ("create", "render"):
         p.add_argument("--gpu", choices=("cpu","auto"), default="cpu")
         p.add_argument("--audio-mode", choices=("original","normalize","limit"), default="original")
-        p.add_argument("--verify", action="store_true", help="always enabled")
+        p.add_argument("--verify", action="store_true", help=argparse.SUPPRESS)
     if command == "preview":
         p.add_argument("--sheet", type=int, default=6)
     if command == "render":

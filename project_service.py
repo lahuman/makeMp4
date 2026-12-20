@@ -182,21 +182,27 @@ def prepare(project, cancel, *, audio=True):
 
 
 def verify(path, expected=None):
-    probe = subprocess.run([tool("ffprobe"), "-v", "error", "-show_entries",
-                            "format=duration:stream=codec_name,width,height,pix_fmt,nb_frames",
-                            "-of", "json", str(path)], capture_output=True, timeout=30)
-    require(probe.returncode == 0, "INVALID_MP4", "check_media")
+    # A faststart index can still describe the whole movie after a partial copy.
+    probe = subprocess.run([tool("ffprobe"), "-v", "error", "-count_packets", "-show_entries",
+                            "format=duration:stream=codec_name,width,height,pix_fmt,nb_frames,nb_read_packets",
+                            "-of", "json", str(path)], capture_output=True,
+                           timeout=30 + path.stat().st_size / (10 * 1024**2))
+    require(probe.returncode == 0 and not probe.stderr, "INVALID_MP4", "check_media")
     data = json.loads(probe.stdout)
     streams = data["streams"]
     video = next((s for s in streams if s.get("codec_name") == "h264"), {})
     duration = float(data["format"]["duration"])
+    for stream in streams:
+        if stream.get("codec_name") in ("h264", "aac"):
+            count = stream.get("nb_read_packets")
+            require(count and count == stream.get("nb_frames", count), "INVALID_MP4", "check_media")
     require(video.get("pix_fmt") == "yuv420p" and any(s.get("codec_name") == "aac" for s in streams)
             and math.isfinite(duration) and duration > 0, "INVALID_MP4", "check_streams")
     size = video["width"], video["height"]
     if expected:
         seconds = core.duration_seconds(expected)
         require(size == core.project_size(expected) and abs(duration - seconds) < .15
-                and int(video.get("nb_frames", 0)) == core.total_frames(seconds),
+                and int(video["nb_read_packets"]) == core.total_frames(seconds),
                 "VERIFY_FAILED", "check_timeline")
     return dict(verified=True, duration=round(duration, 3), resolution="%dx%d" % size)
 

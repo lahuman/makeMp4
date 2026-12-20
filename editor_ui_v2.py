@@ -60,7 +60,8 @@ class EditorApp(ProjectSessionMixin, BaseEditor):
         self.bins = []
         self.text_source = ttk.Label(self.timeline_bar, text="문구 드래그 ↘",
                                      style="Drag.TLabel", cursor="fleur")
-        self.text_source.pack(side="left", padx=6)
+        if not self.narrow:
+            self.text_source.pack(side="left", padx=6)
         self.arrange_button = ttk.Menubutton(self.timeline_bar, text="이어 붙이기")
         self.arrange_button.pack(side="left", padx=4)
         self.arrange_menu = tk.Menu(self.arrange_button, tearoff=False,

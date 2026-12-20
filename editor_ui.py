@@ -158,8 +158,8 @@ class EditorApp:
         # Leave room for the taskbar and window decorations on smaller displays.
         screen_width = self.root.winfo_screenwidth()
         screen_height = self.root.winfo_screenheight()
-        width = min(1420, max(1, screen_width - 80))
-        height = min(850, max(1, screen_height - 120))
+        width = min(1420, max(1, screen_width - (16 if screen_width < 1040 else 80)))
+        height = min(850, max(1, screen_height - (80 if screen_height < 680 else 120)))
         self.root.minsize(min(1040, width), min(680, height))
         top = max(0, (screen_height - height - 120) // 2)
         self.root.geometry(f"{width}x{height}+{(screen_width-width)//2}+{top}")
@@ -208,7 +208,8 @@ class EditorApp:
             self.root.after(50, self._set_initial_panes)
             return
         self.root.update_idletasks()
-        width = self.body.winfo_width()
+        # A tall timeline can initially collapse the entire upper pane to 1x1.
+        width = self.workspace.winfo_width()
         height = self.workspace.winfo_height()
         if width <= 1 or height <= 1:
             self.root.after(50, self._set_initial_panes)
@@ -219,11 +220,15 @@ class EditorApp:
                 and 140 <= positions[0] <= positions[1] - 320
                 and positions[1] <= width - 180
                 and 160 <= positions[2] <= height - 140):
-            positions = [min(270, max(210, int(width*.19))),
-                         max(650, width-300), int(height*.64)]
+            left = min(270, max(210, int(width*.19)))
+            right = max(650, width-300)
+            if width < 870:
+                left, right = width//4, width*3//4
+            positions = [left, right, int(height*.64)]
+        self.workspace.sashpos(0, positions[2])
+        self.root.update_idletasks()
         self.body.sashpos(0, positions[0])
         self.body.sashpos(1, positions[1])
-        self.workspace.sashpos(0, positions[2])
         self._panes_initialized = True
         self.root.update_idletasks()
 
@@ -236,6 +241,8 @@ class EditorApp:
 
     def _build(self):
         self._apply_theme()
+        self.narrow = self.root.winfo_screenwidth() < 1040
+        short = self.root.winfo_screenheight() < 680
         top = ttk.Frame(self.root, style="Header.TFrame", padding=(18, 12)); top.pack(fill="x")
         top.columnconfigure(1, weight=1)
         brand = ttk.Frame(top, style="Header.TFrame"); brand.grid(row=0, column=0, sticky="w")
@@ -260,9 +267,10 @@ class EditorApp:
         self.left.pack_propagate(False)
         body.add(self.left, weight=1)
         left = self.left
-        self._panel_heading(left, "미디어")
+        if not short:
+            self._panel_heading(left, "미디어")
         tools = ttk.Frame(left, style="Panel.TFrame", padding=(12, 10)); tools.pack(fill="x")
-        self.import_button = ttk.Menubutton(tools, text="＋  미디어 가져오기", direction="below")
+        self.import_button = ttk.Menubutton(tools, text="가져오기" if self.narrow else "＋  미디어 가져오기", direction="below")
         self.import_button.pack(fill="x")
         self.import_menu = tk.Menu(self.import_button, tearoff=False, bg=UI_COLORS["surface"],
                                    fg=UI_COLORS["text"], activebackground=UI_COLORS["primary_tint"])
@@ -273,11 +281,13 @@ class EditorApp:
         self.import_button.configure(menu=self.import_menu)
         self.audio_info = ttk.Label(left, text="음악을 가져오세요", style="Muted.TLabel", padding=(10, 8))
         search = ttk.Frame(left, style="Panel.TFrame", padding=(12, 2)); search.pack(fill="x")
-        ttk.Label(search, text="미디어 검색", style="Muted.TLabel").pack(anchor="w", pady=(0, 5))
+        if not short:
+            ttk.Label(search, text="미디어 검색", style="Muted.TLabel").pack(anchor="w", pady=(0, 5))
         search_row = ttk.Frame(search, style="Panel.TFrame"); search_row.pack(fill="x")
-        ttk.Entry(search_row, textvariable=self.project_search).pack(side="left", fill="x", expand=True)
-        ttk.Combobox(search_row, textvariable=self.library_view, state="readonly", width=7,
-                     values=("썸네일", "목록")).pack(side="right", padx=(5, 0))
+        ttk.Entry(search_row, textvariable=self.project_search, width=1).pack(side="left", fill="x", expand=True)
+        if not short:
+            ttk.Combobox(search_row, textvariable=self.library_view, state="readonly", width=7,
+                         values=("썸네일", "목록")).pack(side="right", padx=(5, 0))
         filters = ttk.Frame(left, padding=(12, 10)); filters.pack(fill="x")
         for index, name in enumerate(("전체", "음악", "영상", "사진")):
             ttk.Radiobutton(filters, text=name, value=name, variable=self.library_filter,
@@ -288,12 +298,22 @@ class EditorApp:
         media_actions = ttk.Frame(left, style="Panel.TFrame")
         media_actions.pack(side="bottom", fill="x", padx=12, pady=12)
         media_actions.columnconfigure(0, weight=1)
-        ttk.Button(media_actions, text="선택 미디어 추가", style="Tint.TButton",
+        ttk.Button(media_actions, text="추가" if self.narrow else "선택 미디어 추가", style="Tint.TButton",
                    command=self.add_selected_asset).grid(row=0, column=0, sticky="ew")
         if hasattr(self, "delete_media"):
-            ttk.Button(media_actions, text="삭제", style="Danger.TButton",
+            ttk.Button(media_actions, text="삭제", style="Danger.TButton", width=4,
                        command=self.delete_media).grid(row=0, column=1, padx=(4, 0))
         self.audio_info.pack(side="bottom", fill="x")
+        if short:
+            filters.pack_forget()
+            self.audio_info.pack_forget()
+            self.library_view.set("목록")
+            for label, variable, options in (("미디어 필터", self.library_filter, ("전체", "음악", "영상", "사진")),
+                                             ("미디어 표시", self.library_view, ("썸네일", "목록"))):
+                menu = tk.Menu(self.view_menu, tearoff=False)
+                for option in options:
+                    menu.add_radiobutton(label=option, variable=variable, value=option)
+                self.view_menu.add_cascade(label=label, menu=menu)
         def fit_library(event):
             compact = event.height < 420
             tools.configure(padding=(12, 3 if compact else 10))
@@ -332,7 +352,7 @@ class EditorApp:
         self.preview.bind("<ButtonPress-1>", self._preview_down)
         self.preview.bind("<B1-Motion>", self._preview_move)
         self.preview.bind("<ButtonRelease-1>", self._preview_up)
-        transport = ttk.Frame(center, style="Workspace.TFrame", padding=(14, 10)); transport.pack(fill="x")
+        transport = ttk.Frame(center, style="Workspace.TFrame", padding=(14, 10)); transport.pack(side="bottom", fill="x", before=self.preview)
         transport.columnconfigure(1, weight=1)
         playback = ttk.Frame(transport, style="Workspace.TFrame"); playback.grid(row=0, column=1)
         ttk.Button(playback, text="|◀", style="Quiet.TButton", width=3, command=lambda: self.seek(0)).pack(side="left")
@@ -345,8 +365,9 @@ class EditorApp:
         ttk.Button(playback, text="▶|", style="Quiet.TButton", width=3, command=lambda: self.seek(self.position + 1/core.FPS)).pack(side="left")
         time_display = ttk.Button(transport, textvariable=self.time_label, style="Time.TButton",
                                   command=self._prompt_time, cursor="hand2")
-        time_display.grid(row=0, column=0, sticky="w")
-        ttk.Label(transport, textvariable=self.video_format_var, style="PreviewMuted.TLabel").grid(row=0, column=2, sticky="e")
+        if not self.narrow:
+            time_display.grid(row=0, column=0, sticky="w")
+            ttk.Label(transport, textvariable=self.video_format_var, style="PreviewMuted.TLabel").grid(row=0, column=2, sticky="e")
         ttk.Label(center, text="사진을 끌어 위치 조절 · 모서리에서 크기 조절", style="PreviewMuted.TLabel").pack(
             anchor="w", padx=18, pady=(0, 14))
         self.right = ttk.Frame(body, width=290, style="Panel.TFrame")
@@ -375,14 +396,16 @@ class EditorApp:
         self.workspace.add(timeline_area, weight=2)
         timeline_bar = ttk.Frame(timeline_area, style="Panel.TFrame", padding=(14, 10)); timeline_bar.pack(fill="x")
         self.timeline_bar = timeline_bar
-        ttk.Label(timeline_bar, text="타임라인", style="PanelTitle.TLabel").pack(side="left", padx=(0, 10))
+        if not self.narrow:
+            ttk.Label(timeline_bar, text="타임라인", style="PanelTitle.TLabel").pack(side="left", padx=(0, 10))
         ttk.Button(timeline_bar, text="＋ 문구", style="Ghost.TButton", command=self.add_text).pack(side="left")
         if hasattr(self, "show_composition"):
             ttk.Button(timeline_bar, text="구성 보기", style="Ghost.TButton", command=self.show_composition).pack(side="left", padx=(6, 0))
         ttk.Checkbutton(timeline_bar, text="스냅", variable=self.snap).pack(side="left", padx=8)
         ttk.Button(timeline_bar, text="+", style="Ghost.TButton", width=3, command=lambda: self.set_zoom(self.zoom * 1.5)).pack(side="right")
         ttk.Button(timeline_bar, text="−", style="Ghost.TButton", width=3, command=lambda: self.set_zoom(self.zoom / 1.5)).pack(side="right")
-        ttk.Button(timeline_bar, text="전체 맞춤", style="Ghost.TButton", command=self.fit_zoom).pack(side="right", padx=6)
+        if not self.narrow:
+            ttk.Button(timeline_bar, text="전체 맞춤", style="Ghost.TButton", command=self.fit_zoom).pack(side="right", padx=6)
         ttk.Separator(timeline_area).pack(fill="x")
         timeline_frame = ttk.Frame(timeline_area, style="Panel.TFrame"); timeline_frame.pack(fill="both", expand=True)
         self.track_header_width = 104
@@ -561,6 +584,8 @@ class EditorApp:
                     ("전체 길이 맞춤", self.fit_zoom), ("기본 배치 복원", self.reset_layout)))):
             sub = tk.Menu(parent, tearoff=False, bg=UI_COLORS["surface"], fg=UI_COLORS["text"],
                           activebackground=UI_COLORS["primary_tint"], activeforeground=UI_COLORS["text"])
+            if title == "보기":
+                self.view_menu = sub
             for label, action in entries:
                 sub.add_command(label=label, command=action,
                                 accelerator={"복사": "Ctrl+C", "붙여넣기": "Ctrl+V", "재생 위치에서 분할": "S"}.get(label, ""))
@@ -1574,35 +1599,25 @@ class EditorApp:
         self._filter_export_name()
         self.export_form = ttk.Frame(body, style="Panel.TFrame")
         self.export_form.pack(fill="x")
-        ttk.Label(self.export_form, text="파일 이름").pack(anchor="w")
-        self.export_name_entry = ttk.Entry(self.export_form, textvariable=self.export_name_var, width=48)
-        self.export_name_entry.pack(fill="x", pady=(3, 3))
-        ttk.Label(self.export_form, text='사용할 수 없는 문자 < > : " / \\ | ? * 는 자동으로 제거됩니다.',
-                  style="Muted.TLabel").pack(anchor="w", pady=(0, 9))
-        ttk.Label(self.export_form, text="저장 폴더").pack(anchor="w")
-        folder_row = ttk.Frame(self.export_form, style="Panel.TFrame"); folder_row.pack(fill="x", pady=(3, 10))
-        ttk.Entry(folder_row, textvariable=self.export_folder_var).pack(side="left", fill="x", expand=True)
-        ttk.Button(folder_row, text="찾기…", command=self._browse_export_folder).pack(side="right", padx=(6, 0))
-        ttk.Label(self.export_form, text="출력 품질").pack(anchor="w")
+        self.export_form.columnconfigure(1, weight=1)
+        for row, label in enumerate(("파일 이름", "저장 폴더", "출력 품질", "인코딩 방식", "출력 소리")):
+            ttk.Label(self.export_form, text=label).grid(row=row, column=0, sticky="w", padx=(0, 12))
+        self.export_name_entry = ttk.Entry(self.export_form, textvariable=self.export_name_var, width=40)
+        self.export_name_entry.grid(row=0, column=1, columnspan=2, sticky="ew", pady=4)
+        ttk.Entry(self.export_form, textvariable=self.export_folder_var).grid(row=1, column=1, sticky="ew")
+        ttk.Button(self.export_form, text="찾기…", command=self._browse_export_folder).grid(
+            row=1, column=2, padx=(6, 0), pady=4)
         self.export_quality_var = tk.StringVar(value=core.DEFAULT_EXPORT_QUALITY)
-        ttk.Combobox(self.export_form, textvariable=self.export_quality_var,
-                     values=tuple(core.EXPORT_QUALITIES), state="readonly").pack(fill="x", pady=(3, 6))
-        ttk.Label(self.export_form, text="품질을 높이면 처리 시간과 파일 크기가 늘어날 수 있습니다.",
-                  style="Muted.TLabel").pack(anchor="w", pady=(0, 6))
-        ttk.Label(self.export_form, text="인코딩 방식").pack(anchor="w")
         self.export_acceleration_var = tk.StringVar(value="CPU (품질 우선)")
-        ttk.Combobox(self.export_form, textvariable=self.export_acceleration_var,
-                     values=tuple(core.EXPORT_ACCELERATIONS), state="readonly").pack(fill="x", pady=(3, 6))
-        ttk.Label(self.export_form, text="GPU는 지원 여부를 검사하며, 실패하면 CPU로 다시 출력합니다.",
-                  style="Muted.TLabel").pack(anchor="w", pady=(0, 6))
-        ttk.Label(self.export_form, text="출력 소리").pack(anchor="w")
         self.export_audio_var = tk.StringVar(value="피크 보호 (권장)")
-        ttk.Combobox(self.export_form, textvariable=self.export_audio_var,
-                     values=tuple(core.EXPORT_AUDIO_MODES), state="readonly").pack(fill="x", pady=(3, 3))
-        ttk.Label(self.export_form, text="피크 보호 -2 dB · 정규화 -16 LUFS / -2 dBTP",
-                  style="Muted.TLabel").pack(anchor="w", pady=(0, 6))
-        ttk.Label(self.export_form, textvariable=self.export_format_var,
-                  style="Muted.TLabel").pack(anchor="w", pady=(2, 12))
+        choices = ((self.export_quality_var, core.EXPORT_QUALITIES),
+                   (self.export_acceleration_var, core.EXPORT_ACCELERATIONS),
+                   (self.export_audio_var, core.EXPORT_AUDIO_MODES))
+        for row, (variable, values) in enumerate(choices, start=2):
+            ttk.Combobox(self.export_form, textvariable=variable, values=tuple(values),
+                         state="readonly").grid(row=row, column=1, columnspan=2, sticky="ew", pady=4)
+        ttk.Label(self.export_form, textvariable=self.export_format_var, style="Muted.TLabel").grid(
+            row=5, column=0, columnspan=3, sticky="w", pady=(4, 8))
         self.export_result_frame = ttk.Frame(body, style="Result.TFrame", padding=12)
         self.export_result_name = ttk.Label(self.export_result_frame, style="ResultTitle.TLabel", wraplength=320)
         self.export_result_name.pack(anchor="w", pady=(0, 8))

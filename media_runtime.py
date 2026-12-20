@@ -15,7 +15,7 @@ DECODER_STALL_TIMEOUT = 120
 SPACE_RESERVE = 64 * 1024 * 1024
 logger = logging.getLogger("seonyuldam")
 logger.addHandler(logging.NullHandler())
-APP_VERSION = "2026.12.16"
+APP_VERSION = "2026.12.21"
 
 
 def build_identity():

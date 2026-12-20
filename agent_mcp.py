@@ -3,40 +3,40 @@ import json
 import sys
 
 import media_runtime
-from agent_cli import compact, execute
+from agent_cli import compact, execute, parser
 
-# Required fields are marked with *. Only these arguments can cross the adapter.
+# Only expose the approved subset of CLI arguments.
 TOOLS = {
-    "scan": ("Count local media", "folder* detail limit offset"),
+    "scan": ("Count local media", "folder detail limit offset"),
     "create": ("Compose a v3 draft. Supply output to also render MP4.",
                "project media images audio preset title ending subtitles portrait seconds output"),
-    "inspect": ("Summarize project or page through clips", "project* timeline from to limit offset fields"),
-    "apply": ("Apply JSON edit array atomically", "project* operations* revision dry_run"),
-    "preview": ("Save a JPEG contact sheet", "project* sheet output"),
-    "render": ("Export verified MP4", "project* output background gpu audio_mode"),
-    "status": ("Check a background render", "job*"),
+    "inspect": ("Summarize project or page through clips", "project timeline from to limit offset fields"),
+    "apply": ("Apply JSON edit array atomically", "project operations revision dry_run"),
+    "preview": ("Save a JPEG contact sheet", "project sheet output"),
+    "render": ("Export verified MP4", "project output background gpu audio_mode"),
+    "status": ("Check a background render", "job"),
 }
 
 
 def describe(name):
     description, keys = TOOLS[name]
     required, props = [], {}
-    for field in keys.split():
-        key = field.rstrip("*")
-        if key != field:
+    actions = parser(name)._actions
+    fields = {(a.option_strings[0].removeprefix("--").replace("-", "_") if a.option_strings else a.dest): a
+              for a in actions}
+    for key in keys.split():
+        if key == "operations":
             required.append(key)
-        kind = "string"
-        if key in ("detail","timeline","portrait","background","dry_run"):
-            kind = "boolean"
-        elif key in ("from","to","seconds"):
-            kind = "number"
-        elif key in ("limit","offset","sheet"):
-            kind = "integer"
-        elif key == "operations":
-            kind = "array"
+            props[key] = dict(type="array", items=dict(type="object"),
+                              description="op: title, ending, text, volume, fade, motion, transition, subtitles")
+            continue
+        action = fields[key]
+        if action.required and action.nargs != "?":
+            required.append(key)
+        kind = "boolean" if action.nargs == 0 else {int: "integer", float: "number"}.get(action.type, "string")
         props[key] = dict(type=kind)
-    if "operations" in props:
-        props["operations"].update(items=dict(type="object"), description="op: title, ending, text, volume, fade, motion, transition, subtitles")
+        if action.choices:
+            props[key]["enum"] = list(action.choices)
     return dict(name="video_"+name, description=description,
                 inputSchema=dict(type="object", properties=props, required=required, additionalProperties=False))
 
